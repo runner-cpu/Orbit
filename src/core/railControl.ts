@@ -76,6 +76,7 @@ export function mountRailControls(
   opts: RailControlOptions
 ): { reset: () => void } {
   const all: HTMLElement[] = [];
+  let previewing: HTMLElement | null = null;
 
   for (const step of steps) {
     const nodes = [...step.querySelectorAll<HTMLElement>('[data-globe]')];
@@ -87,15 +88,19 @@ export function mountRailControls(
       node.classList.add('is-control');
       node.tabIndex = 0;
       node.setAttribute('role', 'button');
+      node.setAttribute('aria-pressed', 'false');
 
       const active = () => opts.activeStep() === step;
 
       const enter = () => {
         if (!active() || opts.hasLock() || opts.isScrolling()) return;
         if (node.dataset.locked === 'true') return;
+        previewing = node;
         opts.preview(intent);
       };
       const leave = () => {
+        if (previewing !== node) return;
+        previewing = null;
         if (!active() || node.dataset.locked === 'true') return;
         opts.preview(null);
       };
@@ -108,12 +113,17 @@ export function mountRailControls(
       node.addEventListener('click', () => {
         if (!active()) return;
         const wasLocked = node.dataset.locked === 'true';
-        for (const other of nodes) other.dataset.locked = 'false';
+        previewing = null;
+        for (const other of nodes) {
+          other.dataset.locked = 'false';
+          other.setAttribute('aria-pressed', 'false');
+        }
         if (wasLocked) {
           opts.lock(null);
           return;
         }
         node.dataset.locked = 'true';
+        node.setAttribute('aria-pressed', 'true');
         opts.lock(intent);
       });
 
@@ -128,10 +138,12 @@ export function mountRailControls(
 
   return {
     reset() {
-      let had = false;
+      let had = previewing !== null;
+      previewing = null;
       for (const node of all) {
         if (node.dataset.locked === 'true') had = true;
         node.dataset.locked = 'false';
+        node.setAttribute('aria-pressed', 'false');
       }
       if (had) opts.lock(null);
     },

@@ -1,6 +1,8 @@
 # 依赖与构建产物
 node_modules/
 dist/
+/output/Orbit.html
+/output/Orbit-offline*.zip
 
 # 本地工具产生的目录
 .mimosa/

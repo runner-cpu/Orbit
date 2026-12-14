@@ -6,8 +6,7 @@
  *
  * 关键数据选择：
  *   第二章用的是 SATCAT 编目的逐年重建序列，而不是可定位集合的发射年分布。
- *   原因是第二章问的是「在轨有多少」，而可定位集合只覆盖有公开根数的那部分，
- *   用它讲历史会把编目里那 19,000 余个无根数对象整段抹掉，历史增长会被低估。
+ *   主点云只覆盖本次收集的 GP 分组，也无法回溯已经再入的对象。
  *   两个口径的差别收进「依据」折叠块，不占正文。
  *
  * 一条必须讲对的事：
@@ -31,17 +30,15 @@ export const CHAPTER_TWO_STEPS: StepCopy[] = [
       <div class="chapter-mark"><b>第二节</b><span>从 1 颗到 3 万颗</span></div>
       <h2>数量不是线性增长的</h2>
       <p class="lead">
-        1965 年底在轨 ${int(yearValue(f, 1965))} 个，如今 ${int(f.cataloguedInOrbit)} 个。涨了十七倍，但只用了几个年份。
+        按发射与再入年份回溯，1965 年末有 ${int(yearValue(f, 1965))} 个在轨记录。到本次快照，数量为 ${int(f.cataloguedInOrbit)} 个。
       </p>
       <div class="hint">
         <span><kbd>拖动年份轴</kbd> 看哪一年多了什么</span>
       </div>
       ${fold(`
         <p>
-          轴上画了两条曲线。上面那条是 SATCAT 编目在轨总量，含已再入与已失去跟踪的对象；
-          下面那条是其中仍有公开轨道根数、因而能被逐一定位的部分，
-          也正是球上真正画出来的那一批。两者相差一个数量级，且差得越来越多，
-          因此本章引用的历史数字取自前者，画面取自后者。
+          一条曲线按 SATCAT 的发射和再入年份回溯，另一条按主点云的发射年份累积。
+          点云仅显示本次快照中的位置。碎片可能沿用母体的发射年份，因此曲线只能帮助比较两种统计口径。
         </p>`)}
     `,
   },
@@ -64,21 +61,20 @@ export const CHAPTER_TWO_STEPS: StepCopy[] = [
         .join('');
 
       return `
-      <h2>几次事件把总数顶上去</h2>
+      <h2>哪些年份的净增量更大</h2>
       <p class="lead">
-        平常一年添 ${int(f.medianDelta)} 个。1999 年添了 ${int(jumpDelta(f, 1999))} 个，一次顶十年。
+        年净增量的中位数为 ${int(f.medianDelta)} 个。按发射年回溯，1999 年净增 ${int(jumpDelta(f, 1999))} 个。
       </p>
       <div class="jumps">${rows}</div>
       <div class="finding">
-        <p>今天的拥挤不是慢慢积累的结果，是几次具体事件一次性改变的。</p>
+        <p>碎片沿用母体的发射年份。曲线上的峰值可能早于实际解体时间。</p>
       </div>
-      <p class="try">点某一年，球上只留那年之前在轨的东西；再点一次回到 1980。</p>
+      <p class="try">点选年份，查看截至该年发射的快照样本。</p>
       ${fold(`
         <p>
           序列由 SATCAT 编目记录逐年重建：对每个年份统计「发射年 ≤ 该年，
-          且未再入或再入年 > 该年」的记录数。已再入且已被移出编目的对象不在其中，
-          因此历史值略低于当年的实时编目数。
-          1965、1982、1999 这几年新增目标的绝大多数是碎片而不是新发射的航天器。
+          且未再入或再入年 > 该年」的记录数。因此曲线无法还原当年的观测目录。
+          以这一口径计算，1965、1982、1999 年净增记录中大部分属于碎片。
         </p>`)}
     `;
     },
@@ -94,7 +90,7 @@ export const CHAPTER_TWO_STEPS: StepCopy[] = [
       const recentDebris = recent.reduce((s, h) => s + h.deltaDebris, 0);
 
       return `
-      <h2>四成在轨物体从未工作</h2>
+      <h2>碎片和残骸占了四成</h2>
       <p class="lead">
         编目在轨的 ${int(f.cataloguedInOrbit)} 个里，碎片 ${int(debrisTypeCount(f))} 个、火箭残骸 ${int(rocketCount(f))} 个。
       </p>
@@ -115,15 +111,14 @@ export const CHAPTER_TWO_STEPS: StepCopy[] = [
           </div>
         </div>
       </div>
-      <p class="try">右栏的构成尺可以点：点「碎片」那一行，球上只剩画得出来的那两个。</p>
+      <p class="try">点构成尺中的「碎片」，查看主点云收录的碎片。</p>
       ${fold(`
         <p>
           对象类型取自 SATCAT 的 OBJECT_TYPE 字段（DEB / R/B / PAY）。
           与第三至五章使用的三个碎片群根数集合不是同一口径：后者只包含
           ${int(f.debrisTotal)} 个仍有公开根数、因而可定位的碎片，
           而这里统计的是编目在记录的全部碎片，含已失去跟踪的。两者不能相加。
-          1965 到 2000 年间的增长由解体事件主导，2020 年之后大气阻力清掉的碎片
-          已超过新增，增长重新由发射驱动。
+          按这一回溯方法，2020 年以来总量上升，碎片数却净减少。
         </p>`)}
     `;
     },
@@ -144,7 +139,7 @@ export const CHAPTER_TWO_STEPS: StepCopy[] = [
       return `
       <h2>七年赶上三十年</h2>
       <p class="lead">
-        2020 年至今净增 ${int(recentGain)} 个。1990 到 2019 三十年，一共 ${int(prev30)} 个。
+        2020 年至快照日净增 ${int(recentGain)} 个。1990 到 2019 三十年，一共 ${int(prev30)} 个。
       </p>
       <div class="readouts">
         <div class="readout">
@@ -156,13 +151,13 @@ export const CHAPTER_TWO_STEPS: StepCopy[] = [
           <span class="readout-v">+${int(yearValue2(f, f.historyLastYear))}<small>个</small></span>
         </div>
       </div>
-      <p class="try">拖动右栏年份轴的游标，球上只留那一年之前发射的东西。</p>
+      <p class="try">拖动年份轴，突出显示截至该年发射的样本。</p>
       ${fold(`
         <p>
           净增 = 该年在轨编目数 − 上一年在轨编目数，含再入造成的减少，
           因此是净值而不是发射数量。2025 年的净增里既有大规模星座的部署，
           也扣掉了那些年份里被大气清除的旧碎片。
-          最后一年不完整：历元定在 ${f.historyLastYear} 年 10 月，更新一轮编目之后还会上升。
+          最后一年只统计到 ${f.historyLastYear} 年 10 月 13 日。
         </p>`)}
       ${nextCue('2007 年 1 月 11 日')}
     `;

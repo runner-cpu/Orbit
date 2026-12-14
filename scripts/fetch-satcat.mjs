@@ -7,7 +7,7 @@
  *   以及「其中多少还在工作」。SATCAT 是 CelesTrak 发布的完整编目记录，每条包含
  *   对象类型（载荷 / 火箭残骸 / 碎片）与运行状态码，可以给出总量与构成。
  *
- *   第一章需要引用的两个数字（在轨总数、仍在工作的载荷数）都来自这里，
+ *   第一章需要引用的两个数字（在轨总数、正常运行的载荷数）都来自这里，
  *   因此必须冻结成离线快照，保证页面数字与脚本输出一致、可复核。
  *
  * 用法：node scripts/fetch-satcat.mjs [--force]
@@ -124,13 +124,8 @@ async function main() {
     byTypeStatus[t][s] = (byTypeStatus[t][s] || 0) + 1;
   }
 
-  // 运行状态码含义（CelesTrak SATCAT 格式说明）：
-  //   +  正常运行    -  失效/停止工作    P  部分运行    B  备用
-  //   S  待机        X  已废弃           D  已陨落      (空白) 无状态记录
-  //
-  // 分组口径说明：只有 "+" 才算「仍在工作」。P/B/S 归入「非正常状态」而不是
-  // 失效，因为待机或部分运行的载荷仍有恢复可能；空白是编目未记录状态，
-  // 不能当成失效来用。这三类合并为「未在正常工作」并在页面逐项列出。
+  // https://celestrak.org/satcat/status.php
+  // 「正常运行」只统计 +。官方 Active 还包括 P、B、S 和延长任务 X。
   const payloads = inOrbit.filter((r) => r.OBJECT_TYPE.trim() === 'PAY');
   const statusCount = {};
   for (const r of payloads) {
@@ -139,17 +134,18 @@ async function main() {
   }
   const working = statusCount['+'] ?? 0;
   const failed = statusCount['-'] ?? 0;
-  const retired = statusCount.X ?? 0;
+  const extended = statusCount.X ?? 0;
   const partial = (statusCount.P ?? 0) + (statusCount.B ?? 0) + (statusCount.S ?? 0);
   const unrecorded = statusCount['(空白)'] ?? 0;
-  const notWorkingPayloads = failed + retired + partial + unrecorded;
+  const otherPayloads = payloads.length - working;
 
-  // 在轨构成：五类互斥，合计等于在轨总数。这是第一章「反直觉」论点的分母。
+  // 在轨构成：各类互斥，合计等于在轨总数。这是第一章「反直觉」论点的分母。
   const breakdown = [
-    { key: 'working', label: '正在工作的载荷', count: working },
+    { key: 'working', label: '正常运行的载荷', count: working },
     { key: 'debris', label: '碎片', count: byType.DEB ?? 0 },
-    { key: 'failed', label: '已失效的载荷', count: failed + retired },
-    { key: 'partial', label: '部分运行或待机的载荷', count: partial },
+    { key: 'failed', label: '非运行载荷', count: failed },
+    { key: 'partial', label: '部分运行或备用载荷', count: partial },
+    { key: 'extended', label: '延长任务载荷', count: extended },
     { key: 'rocket', label: '火箭残骸', count: byType['R/B'] ?? 0 },
     { key: 'unrecorded', label: '状态未记录的载荷', count: unrecorded },
     { key: 'unknown', label: '未分类', count: byType.UNK ?? 0 },
@@ -159,12 +155,7 @@ async function main() {
 
   // ---------- 近地点高度分布 ----------
   //
-  // 第一章要说清「东西挤在哪一层」，而三维场景只能画出有公开轨道根数的对象
-  // （15,934 个）。剩下 19,407 个编目在轨物体没有公开根数，无法定位，
-  // 但它们的高度记录在 SATCAT 的 PERIGEE 字段里，因此可以用分布图如实呈现。
-  //
-  // 分箱边界按物理意义选取，而非等距：600 km 以上大气阻力开始显著减弱，
-  // 800 km 以上几乎不再起清除作用，这两个阈值是后续章节的论证基础。
+  // 此处使用编目中的近地点。第一章主点云的分箱另按已采集的 GP 样本计算。
   const BANDS = [
     { label: '200-400 km', lo: 200, hi: 400 },
     { label: '400-500 km', lo: 400, hi: 500 },
@@ -216,15 +207,16 @@ async function main() {
     source: 'CelesTrak SATCAT',
     sourceUrl: URL_SATCAT,
     sourceNote:
-      'CelesTrak 公开发布的卫星编目记录。在轨判据为 DECAY_DATE 字段为空；运行状态取自 OPS_STATUS_CODE，仅 "+" 计为正在工作。',
+      'CelesTrak 公开发布的卫星编目记录。在轨判据为 DECAY_DATE 字段为空；运行状态取自 OPS_STATUS_CODE，仅 "+" 计为正常运行。含非绕地和对接记录。',
     totalCatalogued: rows.length,
     inOrbit: inOrbit.length,
+    earthOrbit: inOrbit.filter((r) => r.ORBIT_CENTER === 'EA' && r.ORBIT_TYPE === 'ORB').length,
     workingPayloads: working,
     payloadsInOrbit: payloads.length,
-    failedPayloadsTracked: failed + retired,
-    notWorkingPayloads,
+    failedPayloadsTracked: failed,
+    otherPayloads,
     nonPayloadObjects: rocketsAndDebris,
-    nonWorkingShare: +(((inOrbit.length - working) / inOrbit.length) * 100).toFixed(1),
+    outsideNormalPayloadShare: +(((inOrbit.length - working) / inOrbit.length) * 100).toFixed(1),
     breakdown,
     breakdownSum,
     altitudeDistribution: {
@@ -239,11 +231,11 @@ async function main() {
     byTypeStatus,
     statusCodes: {
       '+': '正常运行',
-      '-': '已失效',
+      '-': '非运行',
       P: '部分运行',
       B: '备用',
-      S: '待机',
-      X: '已废弃',
+      S: '待启用备份',
+      X: '延长任务',
       D: '已陨落',
       '(空白)': '无状态记录',
     },
@@ -261,10 +253,10 @@ async function main() {
     );
   }
   console.log(`  ${'合计'.padEnd(12)} ${String(breakdownSum).padStart(7)}`);
-  console.log(`\n仍在工作的载荷        ${working.toLocaleString()}`);
-  console.log(`非工作对象占比        ${out.nonWorkingShare}%`);
+  console.log(`\n正常运行的载荷        ${working.toLocaleString()}`);
+  console.log(`正常运行载荷以外的记录占比        ${out.outsideNormalPayloadShare}%`);
 
-  console.log('\n=== 近地点高度分布（SATCAT，含无法定位的对象）===');
+  console.log('\n=== 近地点高度分布（SATCAT，含主点云未收录的对象）===');
   const maxCount = Math.max(...altitude.map((b) => b.total));
   for (const b of altitude) {
     const bar = '#'.repeat(Math.round((b.total / maxCount) * 40));
@@ -272,7 +264,7 @@ async function main() {
       `  ${b.label.padEnd(14)} ${String(b.total).padStart(6)}  ${String(b.share).padStart(5)}%  ${bar}`
     );
   }
-  console.log(`  合计 ${altitudeSum.toLocaleString()}（另有 ${noPerigee} 条无高度记录）`);
+  console.log(`  合计 ${altitudeSum.toLocaleString()}（另有 ${noPerigee} 条缺失或不在分箱范围内）`);
   console.log('\n已写入 public/data/population.json 与 data/population.json');
 }
 

@@ -1,19 +1,8 @@
-/**
- * 第五章的仪器：时间滑块 + 分层存活条。
- *
- * 回答的问题是「这些东西会在那里留多久」。滑块从 0 拖到 200 年，
- * 拖到哪一年，球上就只剩那一年还没掉的碎片。右侧的分层存活条同步显示
- * 每一层还剩多少，于是「低层被清空、高层纹丝不动」是拖出来的，不是写出来的。
- *
- * 为什么滑块必须和球联动：
- *   这一章的核心不是「200 年后还剩 1457 个」这个数字，而是
- *   「低处会掉光，高处不会」这个形状。只有让读者自己拖，才会看到
- *   低层的点在头几十年里一片片消失，而 800 公里以上从头到尾没动过。
- */
-
+/** 读数和条形都按风云一号 C 编目样本计算，条长表示相对快照时剩余的比例。 */
+import { heldCount, remainingAt, survivors } from '../../core/decay';
 import type { Instrument, InstrumentIntent, InstrumentPayload } from '../../core/instrument';
 import { attachDrag, attachKeys, clamp01, el, pointerFraction } from '../../core/instrument';
-import { int } from '../../core/format';
+import { int, pct } from '../../core/format';
 
 const MAX_YEARS = 200;
 
@@ -23,77 +12,57 @@ export function createDecayInstrument(): Instrument {
   let handle: HTMLElement;
   let bandsHost: HTMLElement;
   let readHost: HTMLElement;
+  let assumption: HTMLElement;
   let emitFn: (i: InstrumentIntent) => void;
   let dragging = false;
   let userYears: number | null = null;
-  let painted = false;
-
-  /** 分层存活条：每条按「已清除比例」从下往上填充。 */
+  const rows: { fill: HTMLElement; count: HTMLElement }[] = [];
+  let lastYear = -1;
   function paint(p: InstrumentPayload) {
-    if (painted) return;
-    painted = true;
-    bandsHost.replaceChildren();
-
+    if (rows.length) return;
+    bandsHost.setAttribute('aria-label', '风云一号 C 各近地点区间的剩余数，星号表示无法拟合，暂按数量不变计算');
     for (const b of p.figures.bandFigures) {
       const row = el('div', 'decay-band');
-      row.dataset.label = b.label;
-
-      row.append(el('span', 'decay-band-label mono', b.label));
-
+      row.classList.toggle('is-held', !b.estimated);
       const bar = el('span', 'decay-band-bar');
       const fill = el('span', 'decay-band-fill');
-      fill.style.width = `${b.removedShare ?? 0}%`;
+      const count = el('span', 'decay-band-value mono');
       bar.append(fill);
-      row.append(bar);
-
-      const pct = el('span', 'decay-band-value mono');
-      pct.textContent = b.estimated ? `${(b.removedShare ?? 0).toFixed(1)}%` : '不可估';
-      row.append(pct);
-
+      row.append(el('span', 'decay-band-label mono', b.label), bar, count);
       bandsHost.append(row);
+      rows.push({ fill, count });
     }
   }
 
-  /**
-   * 同步滑块位置与读数。
-   *
-   * 用户拖过就用用户的年份；否则跟随场景的 horizon（滚动驱动的外推）。
-   * 两条通道互不覆盖：用户松手后如果继续滚动，场景会重新接管。
-   */
   function sync(p: InstrumentPayload) {
-    const years = userYears ?? p.horizon * MAX_YEARS;
-    const t = clamp01(years / MAX_YEARS);
-    handle.style.left = `${(t * 100).toFixed(2)}%`;
-    track.dataset.userDriven = String(userYears !== null);
-
-    // 读数取该年份的总剩余量：用相邻两个投影点线性插值，
-    // 避免只有 50 / 100 / 200 三个点可用时读数跳动。
-    const proj = p.figures.projections;
-    let remain = p.figures.debrisAlive;
-    if (proj.length) {
-      const stops = [0, ...proj.map((x) => x.years)];
-      const vals = [p.figures.debrisAlive, ...proj.map((x) => x.totalRemaining)];
-      let k = 0;
-      while (k < stops.length - 1 && years > stops[k + 1]) k += 1;
-      if (k >= stops.length - 1) remain = vals[vals.length - 1];
-      else {
-        const f = (years - stops[k]) / Math.max(1, stops[k + 1] - stops[k]);
-        remain = Math.round(vals[k] + (vals[k + 1] - vals[k]) * f);
-      }
-    }
-
-    const highCount = p.figures.bandFigures
-      .filter((b) => b.label.includes('750') || b.label.includes('800') || b.label.includes('900'))
-      .reduce((s, b) => s + b.alive, 0);
-    readHost.textContent =
-      years < 1
-        ? `现在 · 在轨 ${int(p.figures.debrisAlive)} 个，其中 ${int(highCount)} 个在 750 公里以上`
-        : `${Math.round(years)} 年后 · 仍剩 ${int(remain)} 个`;
+    const years = Math.round(clamp01(p.horizon) * MAX_YEARS);
+    const controlled = String(userYears !== null);
+    if (years === lastYear && root.dataset.userDriven === controlled) return;
+    lastYear = years;
+    handle.style.left = `${years / MAX_YEARS * 100}%`;
+    root.dataset.userDriven = controlled;
+    track.setAttribute('aria-valuenow', String(years));
+    const bands = p.figures.bandFigures;
+    bands.forEach((b, index) => {
+      const amount = survivors(b, years);
+      const { fill, count } = rows[index];
+      fill.style.width = `${b.alive ? amount / b.alive * 100 : 0}%`;
+      count.textContent = `${int(amount)}${b.estimated ? '' : '*'}`;
+    });
+    const total = remainingAt(bands, years);
+    const held = heldCount(bands);
+    const stage = years ? `外推 ${years} 年` : '快照';
+    const summary = `${stage} · 剩余 ${int(total)} 个`;
+    const note = total && held ? `无法拟合的层按 ${int(held)} 个不变计，占 ${pct(100 * held / total)}%` : '';
+    readHost.textContent = `风云一号 C · ${summary}`;
+    assumption.hidden = !note;
+    assumption.textContent = note ? `* ${note}` : '';
+    track.setAttribute('aria-valuetext', note ? `${summary}。${note}` : summary);
   }
 
   return {
     id: 'decay',
-    label: '时间滑块',
+    label: '风云一号 C · 分层剩余量',
     mount(host, emit) {
       emitFn = emit;
       root = el('div', 'instrument instrument-decay');
@@ -126,7 +95,8 @@ export function createDecayInstrument(): Instrument {
       readHost = el('p', 'instrument-read mono');
       readHost.setAttribute('aria-live', 'polite');
 
-      root.append(bandsHost, track, ticks, readHost);
+      assumption = el('p', 'decay-assumption');
+      root.append(bandsHost, track, ticks, readHost, assumption, el('p', 'decay-note', '条长表示各层相对快照的剩余比例。'));
       host.append(root);
 
       const apply = (e: PointerEvent) => {
@@ -141,7 +111,7 @@ export function createDecayInstrument(): Instrument {
 
       attachKeys(track, {
         step: (dir, big) => {
-          const cur = userYears ?? 0;
+          const cur = Math.max(0, lastYear);
           userYears = Math.max(0, Math.min(MAX_YEARS, cur + dir * (big ? 25 : 5)));
           track.setAttribute('aria-valuenow', String(userYears));
           emitFn({ kind: 'horizon', years: userYears });
@@ -171,7 +141,7 @@ export function createDecayInstrument(): Instrument {
     },
     resetUserState() {
       userYears = null;
-      track.removeAttribute('aria-valuenow');
+      lastYear = -1;
     },
     get engaged() {
       return dragging;

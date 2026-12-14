@@ -157,6 +157,14 @@ export function createInstrumentHost(
   const instances = new Map<InstrumentId, Instrument>();
   const slots = new Map<InstrumentId, HTMLElement>();
   const folded = new Set<InstrumentId>();
+  const compact = matchMedia('(max-width: 1080px)');
+  compact.addEventListener('change', e => {
+    for (const id of slots.keys()) {
+      if (e.matches) folded.add(id);
+      else folded.delete(id);
+      applyFold(id);
+    }
+  });
 
   /**
    * 折叠开关。
@@ -195,6 +203,7 @@ export function createInstrumentHost(
       inst.setVisible(false);
       instances.set(id, inst);
       slots.set(id, slot);
+      if (compact.matches) folded.add(id);
 
       const btn = el('button', 'instrument-fold mono');
       btn.type = 'button';
@@ -207,6 +216,7 @@ export function createInstrumentHost(
       const panel = slot.querySelector('.instrument');
       if (panel) {
         panel.prepend(btn);
+        if (!panel.querySelector('.instrument-title')) panel.prepend(el('span', 'compact-title', inst.label));
         // 收起状态下整块面板都可以点开。有些仪器没有标题（高度尺、年份轴、
         // 时间滑块），点标题那条路走不通；而收起之后面板只剩一行字，
         // 读者的下意识动作就是点它。按钮本身不参与，它自己已经绑了 toggle。

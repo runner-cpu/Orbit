@@ -1,3 +1,4 @@
+import { remainingAt } from './core/decay';
 /**
  * 《轨道之上》应用入口。
  *
@@ -14,22 +15,24 @@
  */
 import * as THREE from 'three';
 import './style.css';
+import './observatory.css';
 
 import { createGlobe, SCENE_EARTH_RADIUS } from './core/globe';
 import { PointLayer } from './core/pointCloud';
 import { createCameraRig } from './core/camera';
 import { createScrollStory, type StoryStep } from './core/scrollStory';
-import { loadSceneData, loadDebrisData, loadHistoryData, loadCatalogNames, type CatalogNames } from './core/data';
+import { loadSceneData, loadDebrisData, loadHistoryData } from './core/data';
 import { cameraDistanceKm, int, isoDate, scaled } from './core/format';
 import { createInstrumentHost, type Instrument, type InstrumentId } from './core/instrument';
-import { createPicker } from './core/picking';
+import { createInspector, parseObjectAnchor } from './core/inspector';
+import { message, mountControls, setIcon } from './core/controls';
 import { mountRailControls } from './core/railControl';
 import { createStarfield } from './core/starfield';
 import { createAnnotationLayer } from './core/annotations';
 import { createOverlayLayer } from './core/overlays';
 import { createLegend, type LegendPayload } from './core/legend';
 import { createTour, type TourStep } from './core/tour';
-import { createExplore, type ExploreFilters } from './core/explore';
+import { createExplore, OPEN_HEIGHT, type ExploreFilters } from './core/explore';
 
 import { buildFigures, type DebrisGroupFigures } from './content/figures';
 import { CHAPTER_ONE_STEPS, type StepCopy } from './content/chapter1';
@@ -65,6 +68,10 @@ const ALL_STEPS: StepCopy[] = [
  * 有 813 个，与今天的 15,934 个相比是二十倍差距，密度差在画面上真实可见。
  */
 const COMPARE_PAST_YEAR = 2015;
+const CHAPTER_STARTS = [0];
+for (const chapter of [CHAPTER_ONE_STEPS, CHAPTER_TWO_STEPS, CHAPTER_THREE_STEPS, CHAPTER_FOUR_STEPS]) {
+  CHAPTER_STARTS.push(CHAPTER_STARTS[CHAPTER_STARTS.length - 1] + chapter.length);
+}
 
 /**
  * 讲解模式的八个关键画面。
@@ -79,13 +86,13 @@ const COMPARE_PAST_YEAR = 2015;
  */
 const TOUR_STEPS: TourStep[] = [
   { id: 'intro', title: '开场：头顶上的一层', note: '先看全景。每一颗光点都是编目里有记录的一个物体。' },
-  { id: 'how-many', title: '有多少', note: '编目在轨三万五千余个，其中能逐一定位的不到一半。' },
-  { id: 'not-located', title: '画不出来的那一半', note: '没有公开轨道根数，就只能以数字存在，不能落在球上。' },
-  { id: 'growth-steps', title: '几次事件把总数顶上去', note: '增长不是匀速的。拨动年份轴，看台阶在哪几年。' },
+  { id: 'how-many', title: '有多少', note: '编目在轨三万五千余个，主点云收录其中约四成半。' },
+  { id: 'not-located', title: '主点云覆盖了多少', note: '主点云只呈现本次收集到的轨道根数，未覆盖全部在轨编目。' },
+  { id: 'growth-steps', title: '看历年净增的变化', note: '比较几个净增较大的年份。碎片归在母体发射年。' },
   { id: 'fy-arrive', title: '一次主动解体', note: '风云一号C：一次试验留下了一条长期不散的碎片壳层。' },
   { id: 'impact-arrive', title: '一次意外相撞', note: '宇宙 2251 与铱星 33：两个轨道面交叉，后果落在同一条高度带。' },
-  { id: 'decay-bands', title: '清除速度按高度分层', note: '低处几年就清空，八百公里以上几乎不动。' },
-  { id: 'decay-projection', title: '两百年后仍在那里', note: '按实测衰减外推，剩下的绝大多数停在高处。' },
+  { id: 'decay-bands', title: '不同高度的再入记录', note: '风云一号 C 的低近地点记录中，已再入比例更高。' },
+  { id: 'decay-projection', title: '把曲线延伸两百年', note: '按风云一号 C 分层外推，高层无法拟合时暂按数量不变处理。' },
 ];
 
 /** 载入遮罩上的进度文字 */
@@ -99,13 +106,14 @@ function failBoot(err: unknown): void {
   const message = err instanceof Error ? err.message : String(err);
   if (!veil) return;
   veil.classList.remove('is-gone');
-  veil.innerHTML = `
-    <div class="boot-error">
-      <h3>数据载入失败</h3>
-      <p>本页需要从同目录的 data/ 文件夹读取轨道数据。若你直接双击打开 HTML 文件，
-      浏览器会因同源策略拦截文件读取，请通过本地静态服务器或线上地址访问。</p>
-      <pre>${message.replace(/</g, '&lt;')}</pre>
-    </div>`;
+  const graphics = /webgl|graphics context/i.test(message);
+  veil.setAttribute('role', 'alert');
+  veil.innerHTML = `<div class="boot-error"><h3>${graphics ? '无法启动三维场景' : '页面载入失败'}</h3>
+    <p>${graphics
+      ? '三维视图需要 WebGL 2。请启用浏览器硬件加速并重启浏览器，或在支持 WebGL 2 的设备上打开链接。'
+      : import.meta.env.MODE === 'portable' ? '请重新打开完整的 Orbit.html 文件，或使用随包的站点版。'
+        : '请检查本地静态服务器是否可以读取 data/ 目录，并通过 HTTP 地址打开作品。'}</p><pre></pre></div>`;
+  veil.querySelector('pre')!.textContent = message;
 }
 
 /** 把步骤 DOM 插到 main 中，尾页固定在最后 */
@@ -172,6 +180,21 @@ async function main(): Promise<void> {
   renderer.setPixelRatio(Math.min(2, dprCap));
   renderer.setSize(window.innerWidth, window.innerHeight);
 
+  document.addEventListener('orbit:map-error', e => {
+    const key = (e as CustomEvent<string>).detail;
+    const relief = document.querySelector<HTMLInputElement>('#layers [name=relief]')!;
+    const clouds = document.querySelector<HTMLInputElement>('#layers [name=clouds]')!;
+    if (key === 'surface') {
+      relief.checked = false;
+      relief.disabled = true;
+    }
+    if (key === 'surface' || key === 'cloud') {
+      clouds.checked = false;
+      clouds.disabled = true;
+      clouds.dataset.unavailable = 'true';
+    }
+    message('部分地球影像加载失败，轨道编目仍可使用。');
+  });
   const globe = createGlobe(scene);
   const rig = createCameraRig(canvas, window.innerWidth / window.innerHeight);
   const starfield = createStarfield(scene);
@@ -183,6 +206,10 @@ async function main(): Promise<void> {
     loadDebrisData(),
     loadHistoryData(),
   ]);
+
+  if (data.catalogMeta.epoch !== debris.meta.epoch) {
+    throw new Error('主点云与事件碎片的历元不同，请使用同一版本的完整数据包。');
+  }
 
   setBootStatus('正在解析海岸线');
   // 海岸线只影响地理参照，缺失不应阻断作品，因此单独 catch；
@@ -254,9 +281,9 @@ async function main(): Promise<void> {
   // ---------- 2015 年参照层 ----------
   //
   // 时间对照模式要同时画出「2015 年及以前发射、今天仍可定位」与「现在」两批点。
-  // 复用同一份位置与属性缓冲，只把年份闸门固定在 COMPARE_PAST_YEAR：
+  // 从同一份位置与属性建立参照层，默认参照年为 COMPARE_PAST_YEAR：
   // 两半画面因此是同一个机位、同一批对象，唯一的变量是时间。
-  // 这一层平时完全不可见，也不参与点选与读数。
+  // 只在分屏左半参与绘制与拾取。
   const pastLayer = new PointLayer({
     count,
     categories,
@@ -293,11 +320,11 @@ async function main(): Promise<void> {
   // 第五章的时间外推：给每个碎片分配一个归一化寿命。
   //
   // 做法：按近地点落到 history.json 里的高度层，取该层拟合出的时间常数 τ，
-  // 然后对每一个碎片抽一个 N(τ) 分布下的寿命 t = -τ·ln(u)（u 为确定性哈希）。
-  // 这样图层在整体上会精确复现那一层的实测衰减比例，而单个点又是离散的。
+  // 然后对每一个碎片抽一个指数分布下的示意寿命 t = -τ·ln(u)（u 为确定性哈希）。
+  // 点云只示意衰减趋势。外推读数用编目样本逐层计算，不直接统计亮点。
   //
   // τ 为 null 的层（800 公里以上）给一个大于时间轴跨度的常数，
-  // 表示在这 200 年里不会消失，这正是页面上要表达的那件事。
+  // 对应无法拟合时暂保持数量不变的假设。
   const MAX_HORIZON = 200;
   const bandTau = history.bandDecay
     .map((b) => ({
@@ -453,8 +480,8 @@ async function main(): Promise<void> {
       );
       push(
         '编目元信息与页面口径一致',
-        catalogMeta.categories['工作中的载荷'] === figures.locatedWorking,
-        `工作中且可定位 ${figures.locatedWorking.toLocaleString()} 个`
+        catalogMeta.categories['正常运行的载荷'] === figures.locatedWorking,
+        `正常运行且可定位 ${figures.locatedWorking.toLocaleString()} 个`
       );
 
       // 碎片层：总数、群计数、近地点均值量级
@@ -491,11 +518,14 @@ async function main(): Promise<void> {
         `${figures.debrisTotal.toLocaleString()} 个`
       );
       push(
-        '历史序列末年与编目总数同源',
-        figures.historyLastYear >= 2020,
-        `${figures.historyLastYear} 年`
+        '历史序列末值与在轨编目总数一致',
+        figures.historySeries[figures.historySeries.length - 1]?.inOrbit === figures.cataloguedInOrbit,
+        `${figures.historyLastYear} 年 · ${int(figures.cataloguedInOrbit)} 个`
       );
 
+      const fyAlive = figures.familySummary.find(f => f.key === 'fengyun1c')?.alive;
+      push('外推起点与风云一号 C 在轨数一致', remainingAt(figures.bandFigures, 0) === fyAlive, `${int(fyAlive ?? 0)} 个`);
+      push('各年分层外推和数据包一致', figures.projections.every(p => remainingAt(figures.bandFigures, p.years) === p.totalRemaining), '50 / 100 / 200 年');
       list.replaceChildren();
       for (const r of rows) {
         const li = document.createElement('li');
@@ -527,6 +557,10 @@ async function main(): Promise<void> {
     await coastlineReady;
     const dataSizeKb = (data.bytes + debris.bytes + history.bytes + coastlineBytes) / 1024;
     methodsHost.innerHTML = renderMethods(figures, methodSpecs(figures, dataSizeKb));
+    if (import.meta.env.MODE === 'portable') {
+      const credits = document.querySelector<HTMLTemplateElement>('#orbit-credits');
+      if (credits) methodsHost.querySelector('.method-folds')!.append(credits.content);
+    }
     mountSelfCheck(methodsHost);
   }
 
@@ -540,6 +574,14 @@ async function main(): Promise<void> {
    * 否则读者每动一次筛选都会被下一帧覆盖。
    */
   let exploreActive = false;
+  let inMethods = false;
+  let rotating = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function setSpin(on: boolean) {
+    rotating = on;
+    rig.pauseSpin(!on);
+    exploreRef?.syncSpin(on);
+    setIcon(document.getElementById('spin-toggle')!, on ? 'pause' : 'play', on ? '暂停自转' : '开启自转');
+  }
 
   // ---------- 球上标注 ----------
   //
@@ -581,7 +623,7 @@ async function main(): Promise<void> {
     }
     const px = Math.max(18, Math.min(160, best / kmPerPixel));
     scaleRule.style.width = `${px.toFixed(1)}px`;
-    const text = best >= 1000 ? `${int(best / 1000)} 千 km` : `${best} km`;
+    const text = `${int(best)} km`;
     if (text !== lastScaleText) {
       lastScaleText = text;
       scaleLabel.textContent = text;
@@ -590,7 +632,7 @@ async function main(): Promise<void> {
 
   // ---------- 仪器层 ----------
   //
-  // 五台仪器全部提前建好并挂载，切换只是显隐：切场景时不重建 SVG，
+  // 七台仪器首次用到时创建，之后切换只需显隐：切场景时不重建 SVG，
   // 也不会有一次布局抖动。仪器发出的意图统一交给 scenes.applyIntent，
   // 由场景层决定怎么落到点云与镜头上。
   const instrumentLayer = document.getElementById('instrument-layer');
@@ -608,6 +650,7 @@ async function main(): Promise<void> {
       decay: createDecayInstrument,
     } satisfies Record<InstrumentId, () => Instrument>,
     (intent) => {
+      if (railLocked || railPreview) rail.reset();
       scenes.applyIntent(intent);
       // 用户操作后立刻把新状态推回仪器，避免下一次 update 前读数还是旧的
       instruments.update(instrumentPayload());
@@ -624,6 +667,8 @@ async function main(): Promise<void> {
   const legendHost = document.getElementById('legend-layer');
   if (!legendHost) throw new Error('缺少 #legend-layer 容器');
   const legend = createLegend(legendHost, (intent) => {
+    if (railLocked || railPreview) rail.reset();
+    instruments.resetUserState();
     scenes.applyIntent(intent);
     instruments.update(instrumentPayload());
     legend.update(legendPayload());
@@ -767,14 +812,14 @@ async function main(): Promise<void> {
     layer.setYearMax(f.yearMax);
     layer.setGhost(false);
 
-    // 对照开启时，右半（主层）只保留「全量」，左半交给 pastLayer。
-    // pastLayer 的年份上限由渲染时按 wipe 决定，这里只负责把它打开。
+    // 两侧共享所有编目筛选，左半多一道参照年份上限。-1 表示没有位掩码。
     pastLayer.points.visible = false;
-    pastLayer.setCategoryMask(layer.categoryMask);
-    pastLayer.setOrbitMask(layer.orbitMask);
+    pastLayer.setCategoryMask(layer.categoryMask < 0 ? null : layer.categoryMask);
+    pastLayer.setOrbitMask(layer.orbitMask < 0 ? null : layer.orbitMask);
     pastLayer.setMetricRange(f.band ? f.band.lo : null, f.band ? f.band.hi : null);
     pastLayer.setYearMin(f.yearMin);
-    pastLayer.setYearMax(f.compareYear);
+    pastLayer.setYearMax(Math.min(f.compareYear, f.yearMax ?? Infinity));
+    pastLayer.setCategoryMix(.92);
 
     if (f.groups.size >= figures.debris.length) debrisLayer.setGroupMask(null);
     else {
@@ -839,6 +884,7 @@ async function main(): Promise<void> {
 
   /** 时间对照左半的编目计数：与主层同一套条件，再加「发射年 ≤ 参照年」。 */
   function countCompareLeft(year: number, f: ExploreFilters): number {
+    if (!f.catalogVisible) return 0;
     let n = 0;
     for (let i = 0; i < count; i += 1) {
       if (!f.categories.has(categories[i])) continue;
@@ -848,7 +894,7 @@ async function main(): Promise<void> {
         if (!(p >= f.band.lo && p < f.band.hi)) continue;
       }
       const y = launchYears[i];
-      if (y > year) continue;
+      if (y > year || (f.yearMax !== null && y > f.yearMax)) continue;
       if (f.yearMin !== null && y < f.yearMin) continue;
       n += 1;
     }
@@ -868,13 +914,18 @@ async function main(): Promise<void> {
       color: g.color,
       count: g.count,
     })),
-    bands: figures.bands.map((b) => ({ label: b.label, lo: b.lo, hi: b.hi })),
+    bands: [
+      { label: '低于 200 km', lo: -OPEN_HEIGHT, hi: 200 },
+      ...figures.bands,
+      { label: '40,000 km 及以上', lo: 40000, hi: OPEN_HEIGHT },
+    ],
     debrisBands: [
+      { label: '低于 300 km', lo: -OPEN_HEIGHT, hi: 300 },
       { label: '300–500 km', lo: 300, hi: 500 },
       { label: '500–650 km', lo: 500, hi: 650 },
       { label: '650–750 km', lo: 650, hi: 750 },
       { label: '750–850 km', lo: 750, hi: 850 },
-      { label: '850 km 以上', lo: 850, hi: 1300 },
+      { label: '850 km 及以上', lo: 850, hi: OPEN_HEIGHT },
     ],
     inclBands: [
       { label: '0°–30°（近赤道）', lo: 0, hi: 30 },
@@ -889,7 +940,7 @@ async function main(): Promise<void> {
     apply: (f) => applyExploreFilters(f),
     zoom: (factor) => rig.zoomBy(factor),
     resetView: () => rig.resetView(),
-    setSpin: (on) => rig.setSpin(on ? 0.035 : 0),
+    setSpin,
     onResize: () => reportBottomInset(),
   });
 
@@ -912,10 +963,10 @@ async function main(): Promise<void> {
     document.body.classList.toggle('is-exploring', on);
 
     syncModeNav();
-
+    closePickCard?.();
+    overlays.setMuted(on || inMethods);
     if (on) {
       tourRef?.close();
-      closePickCard?.();
       // 探索从「全部对象」开始：不继承当前章节的筛选，否则读者一进来
       // 看到的是上一页的残局，会以为面板坏了。
       layer.points.visible = true;
@@ -941,7 +992,10 @@ async function main(): Promise<void> {
       rig.setWheelZoom(true);
       rig.releaseUserControl();
       rig.setSpin(0.035);
-      rig.setPose({ azimuth: 0.8, elevation: 0.32, distance: 4.6, screenShift: 0 });
+      rig.resetView();
+      rig.setPose({ azimuth: -1.88, elevation: .38, distance: 4.78, screenShift: .21 });
+      globe.setReferenceLayersVisible(true);
+      debrisLayer.setOpacity(1);
       rig.setBottomInset(0);
 
       // 面板可能在打开前就带着读者上次的筛选；上面把图层归了零，
@@ -963,7 +1017,7 @@ async function main(): Promise<void> {
       debrisLayer.setGroupMask(null);
       debrisLayer.setMetric2Range(null, null);
       pastLayer.points.visible = false;
-      instruments.setMuted(false);
+      instruments.setMuted(inMethods);
       scenes.refresh();
       scenes.apply(story.state, scenes.currentSceneId);
       instruments.update(instrumentPayload());
@@ -982,7 +1036,7 @@ async function main(): Promise<void> {
    */
   function exploreRender(): void {
     if (!exploreRef) return;
-    const st = exploreRef.state();
+    const st = exploreRef.view;
     const W = window.innerWidth;
     const H = window.innerHeight;
     const x = Math.round(Math.max(1, Math.min(W - 1, st.wipe * W)));
@@ -994,7 +1048,7 @@ async function main(): Promise<void> {
 
     // 左半：参照年及以前
     layer.points.visible = false;
-    pastLayer.points.visible = true;
+    pastLayer.points.visible = st.catalogVisible;
     renderer.setScissor(0, 0, x, H);
     renderer.render(scene, rig.camera);
 
@@ -1041,16 +1095,22 @@ async function main(): Promise<void> {
   });
 
   window.addEventListener('orbit:tour', () => tourRef?.open());
-  window.addEventListener('orbit:explore', () => exploreRef?.open());
+
 
   // 键盘入口：T 开始讲解，E 进出自由探索。输入框里不触发。
   // C 保留为「在自由探索里开关时间对照」的快捷键，不再进入独立模式。
   window.addEventListener('keydown', (e) => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]')) return;
     const t = e.target;
     // target 可能是 document（合成事件）或非 Element 节点，先确认再查 closest。
     if (t instanceof Element && t.closest('input, textarea, select, [contenteditable="true"]')) return;
-    if (e.key === 'c' || e.key === 'C') {
+    if (e.defaultPrevented) return;
+    if (e.key === 'Escape' && !exploreActive && !tourRef?.active && document.getElementById('pick-card')?.hidden) {
+      rail.reset();
+      instruments.resetUserState();
+      railEmit(null);
+      announce('已清除叙事筛选。');
+    } else if (e.key === 'c' || e.key === 'C') {
       if (!exploreRef?.active) return;
       e.preventDefault();
       exploreRef.toggleCompare();
@@ -1077,7 +1137,7 @@ async function main(): Promise<void> {
         announce('已清除筛选，画面恢复当前章节的默认视图。');
         break;
       case 'category': {
-        const label = KIND_LABEL[intent.category ?? -1] ?? '某类对象';
+        const label = catalogMeta.categoryLabels[intent.category ?? -1] ?? '某类对象';
         announce(intent.category === null ? '已清除类别筛选。' : `只看${label}。`);
         break;
       }
@@ -1097,13 +1157,13 @@ async function main(): Promise<void> {
         announce(`只看近地点 ${intent.lo} 至 ${intent.hi} 公里的碎片。`);
         break;
       case 'year':
-        announce(`时间切到 ${intent.year} 年末。`);
+        announce(`时间切到 ${intent.year} 年${intent.year === figures.historyLastYear ? '快照' : '末'}。`);
         break;
       case 'horizon':
         announce(intent.years === 0 ? '时间回到现在。' : `时间推进到第 ${intent.years} 年。`);
         break;
       case 'plane-angle':
-        announce(`轨道面转到 ${Math.round((intent.azimuth * 180) / Math.PI)} 度方位。`);
+        announce(`观察视角转到 ${Math.round((intent.azimuth * 180) / Math.PI)} 度方位。`);
         break;
     }
   }
@@ -1116,12 +1176,12 @@ async function main(): Promise<void> {
       debrisVisible: debrisLayer.points.visible,
       categoryMix: scenes.categoryMix,
       debrisGroups: scenes.debrisGroups,
-      yearMax: scenes.yearMax,
+      yearMax: scenes.selectedYear,
       category: scenes.category,
       group: scenes.group,
       band: scenes.band,
       bin: scenes.bin,
-      horizonYears: Math.round(scenes.horizon * 200),
+      horizonYears: scenes.selectedHorizon,
     };
   }
 
@@ -1140,31 +1200,13 @@ async function main(): Promise<void> {
     };
   }
 
-  /**
-   * 时间推进到某一年时，三个碎片群还剩多少个。
-   *
-   * 与 decay 仪器的读数同源：用 projections 的相邻两点线性插值，
-   * 因此球上的标注与面板上的数字不会出现两个值。
-   */
-  function remainingAt(years: number): number {
-    const proj = figures.projections;
-    if (!proj.length) return figures.debrisAlive;
-    const stops = [0, ...proj.map((p) => p.years)];
-    const vals = [figures.debrisAlive, ...proj.map((p) => p.totalRemaining)];
-    if (years <= 0) return vals[0];
-    let k = 0;
-    while (k < stops.length - 1 && years > stops[k + 1]) k += 1;
-    if (k >= stops.length - 1) return vals[vals.length - 1];
-    const f = (years - stops[k]) / Math.max(1, stops[k + 1] - stops[k]);
-    return Math.round(vals[k] + (vals[k + 1] - vals[k]) * f);
-  }
-
   // ---------- 叙事栏里的直接操作 ----------
   //
   // 左栏的每一行原本只是「标签 + 数字」。把它们接上球体之后，
   // 读者不必去找右下角那块面板，视线停在哪个数字上就在哪里操作。
   // 悬停是预览（移出即还原），点击是锁定（再点取消）。
   let railLocked = false;
+  let railPreview = false;
   // 最近一次滚动的时间戳。悬停预览要能分辨「指针主动移进来」与
   // 「内容被滚到指针下面」—— 后者不该触发预览。
   let lastScrollAt = 0;
@@ -1190,11 +1232,17 @@ async function main(): Promise<void> {
   const rail = mountRailControls(stepEls, {
     activeStep: () => stepEls[story.state.index] ?? null,
     lock: (intent) => {
+      if (intent) instruments.resetUserState();
+      railPreview = false;
       railLocked = intent !== null;
       railEmit(intent);
     },
-    preview: (intent) => railEmit(intent),
-    hasLock: () => railLocked,
+    preview: (intent) => {
+      railPreview = intent !== null;
+      railEmit(intent);
+    },
+    hasLock: () => railLocked || scenes.bin !== null || scenes.category !== null || scenes.band !== null ||
+      scenes.group !== null || scenes.selectedHorizon !== null || scenes.selectedYear !== null,
     isScrolling: () => performance.now() - lastScrollAt < 260,
   });
 
@@ -1220,7 +1268,7 @@ async function main(): Promise<void> {
    * 换仪器、读者折叠或展开、窗口尺寸变化。相机每帧只做一次换算，
    * 于是球体的纵向位置始终跟着面板走：面板高，球抬起来；收起了，球落回去。
    *
-   * 标注层拿到的是三块矩形：面板、页眉、页脚。标签跟着球投影走，
+   * 标注层需要避让正文、工具和上下栏。标签跟着球投影走，
    * 球边缘的标签会正好落在页眉或页脚上，只避让面板时实测仍有两条
    * 标签被压住（impact-arrive 压在页眉下、impact-planes 压在页脚上）。
    */
@@ -1239,12 +1287,17 @@ async function main(): Promise<void> {
     // 和字幕条本身。
     const touring = document.body.classList.contains('is-touring');
     const rects: { left: number; top: number; right: number; bottom: number }[] = [];
-    for (const sel of ['.hud-top', '.hud-bottom']) {
+    for (const sel of ['.hud-top', '.hud-bottom', '#camera-tools']) {
       const el = document.querySelector<HTMLElement>(sel);
       if (!el) continue;
       const r = el.getBoundingClientRect();
-      // 满宽条带只留上下边：左右边给满视口，免得标注从侧边缝隙钻进去。
-      rects.push({ left: 0, top: r.top, right: window.innerWidth, bottom: r.bottom });
+      if (r.width && r.height && getComputedStyle(el).visibility !== 'hidden') rects.push(r);
+    }
+
+    // 正文随滚动移动。沿用故事进度的更新时机，静止时无须逐帧量尺寸。
+    const text = stepEls[story.state.index]?.querySelector('.rail')?.getBoundingClientRect();
+    if (text?.width) {
+      rects.push({ left: text.left - 12, right: text.right + 12, top: text.top - 8, bottom: text.bottom + 8 });
     }
 
     // 左上角的图例也是固定面板。它比标注层高一层，标签压在它下面会丢字。
@@ -1271,7 +1324,7 @@ async function main(): Promise<void> {
       annotations.setAvoidRects(rects);
       return;
     }
-    const inst = layer.querySelector('.instrument:not([hidden])');
+    const inst = layer.querySelector('.instrument-slot:not([hidden]) .instrument');
     if (!inst) {
       rig.setBottomInset(0);
       document.documentElement.style.setProperty('--instrument-h', '0px');
@@ -1292,6 +1345,8 @@ async function main(): Promise<void> {
     // 球上的标签也要知道面板在哪：镜头压低时下半球的标签会正好落到
     // 面板背后，光靠 CSS 层级救不回来，只能让标签自己让开。
     rects.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+    const scale = document.querySelector<HTMLElement>('.scale-bar')?.getBoundingClientRect();
+    if (scale?.width) rects.push(scale);
     annotations.setAvoidRects(rects);
   }
 
@@ -1356,28 +1411,9 @@ async function main(): Promise<void> {
         btn.dataset.state = i < state.index ? 'past' : i === state.index ? 'active' : 'idle';
         i += 1;
       }
-      // 当前刻度滚进视野。20 步在窄屏上必然溢出，不滚的话
-      // 读者翻到第五章时底部还停在第一章。
-      //
-      // 不用 scrollIntoView：它会把祖先滚动容器（包括窗口）一起滚，
-      // 而此刻窗口正在做章节的平滑滚动，两者互相打断，实测末尾几步
-      // 刻度条停在最左端不动。直接改刻度条自己的 scrollLeft，
-      // 只动这一条横向滚动，不碰页面纵向位置。
-      const activeTick = [...ticks.values()].find((b) => b.dataset.state === 'active');
-      const tickHost = activeTick?.parentElement;
-      if (activeTick && tickHost) {
-        // 用矩形而不是 offsetLeft：刻度条的 offsetParent 是固定定位的 HUD，
-        // 不是滚动容器本身，offsetLeft 会带上整条 HUD 的横向偏移。
-        const hostRect = tickHost.getBoundingClientRect();
-        const tickRect = activeTick.getBoundingClientRect();
-        const delta =
-          tickRect.left + tickRect.width / 2 - (hostRect.left + hostRect.width / 2);
-        tickHost.scrollTo({ left: Math.max(0, tickHost.scrollLeft + delta), behavior: 'smooth' });
-      }
     }
   });
 
-  // 读者折叠或展开面板时球要跟着落回去或抬起来。
   // 折叠按钮在宿主内部，那里拿不到相机，因此在这里用委托监听一次。
   instrumentLayer.addEventListener('click', (e) => {
     if ((e.target as HTMLElement | null)?.closest('.instrument-fold')) {
@@ -1395,13 +1431,32 @@ async function main(): Promise<void> {
   // 为什么不用「滚过最后一步」来判断：尾页前面还有一段滚动余量，
   // 按步骤判断会让仪器在读者开始读尾页之前就消失，出现一段空窗。
   const methodsEl = document.getElementById('methods');
+  function openMethods() {
+    tourRef?.close();
+    inspector.close();
+    exploreRef?.close();
+    document.getElementById('layers')!.hidden = true;
+    document.getElementById('layers-toggle')!.setAttribute('aria-expanded', 'false');
+    if (!methodsEl) return;
+    methodsEl.tabIndex = -1;
+    methodsEl.focus({ preventScroll: true });
+    methodsEl.scrollIntoView({ behavior: 'instant' });
+    window.history.replaceState(null, '', '#methods');
+  }
   if (methodsEl) {
+    document.getElementById('methods-open')!.onclick = openMethods;
     const muteObserver = new IntersectionObserver(
       (entries) => {
         for (const e of entries) {
-          instruments.setMuted(e.isIntersecting);
+          if (inMethods && !e.isIntersecting && location.hash === '#methods') {
+            window.history.replaceState(null, '', `#${story.state.id}`);
+          }
+          inMethods = e.isIntersecting;
+          document.body.classList.toggle('in-methods', inMethods);
+          if (inMethods && !exploreActive) closePickCard?.();
+          instruments.setMuted(exploreActive || inMethods);
           annotations.setMuted(e.isIntersecting);
-          overlays.setMuted(e.isIntersecting);
+          overlays.setMuted(exploreActive || inMethods);
           legend.setMuted(e.isIntersecting);
         }
       },
@@ -1427,384 +1482,21 @@ async function main(): Promise<void> {
   const readYear = document.getElementById('readout-year');
   const yearField = document.getElementById('field-year');
 
-  // ---------- 对象读数卡 ----------
-  //
-  // 点场景里任意一个点，看它是谁。这是这一页唯一一个「读者自己提问」的入口：
-  // 在此之前 18,610 个点只能被整体地看，没有任何办法问「这一个是什么」。
-  const picker = createPicker();
-  const pickCard = document.getElementById('pick-card');
-  const pickKind = document.getElementById('pick-kind');
-  const pickName = document.getElementById('pick-name');
-  const pickRows = document.getElementById('pick-rows');
-  const pickClose = document.getElementById('pick-close');
-
-  /** 类别码 → 中文名，与 pointCloud.ts 的 CATEGORY 一一对应。 */
-  const KIND_LABEL = ['工作中的载荷', '已停止工作的载荷', '火箭残骸', '碎片', '未分类'];
-
-  /** 轨道类型码 → 名称，取自 catalog-meta.json 的 orbitClassLabels。 */
-  function orbitClassName(code: number): string {
-    const labels = catalogMeta.orbitClassLabels;
-    const i = Math.round(code);
-    return labels[i] ?? '-';
-  }
-
-  function hidePick() {
-    pickCard?.setAttribute('hidden', '');
-    pendingNameIndex = null;
-    // 卡片收起时标记一起收起：它存在的意义是「配合这张卡片指出是哪一个」，
-    // 卡片没了还留一个环，读者会以为那是一个可选中的目标。
-    clearPickMarker();
-  }
-  closePickCard = hidePick;
-
-  // ---------- 点选标记 ----------
-  //
-  // 读数卡关掉之后，读者再也找不到刚才看的是哪一个点：球在缓慢自转，
-  // 一万多个光点里认不出刚才那一个。标记把「刚才点的位置」固定在球上，
-  // 镜头转动、球体自转时它跟着那个点走，直到关掉卡片或切换章节。
-  const pickMarker = document.getElementById('pick-marker');
-  const pickMarkerPos = new THREE.Vector3();
-  let pickMarkerKind: 'catalog' | 'debris' | null = null;
-
-  /** 记住被点中的那个点的场景坐标。两种图层的坐标都在 position 属性里。 */
-  function setPickMarker(index: number, kind: 'catalog' | 'debris') {
-    if (!pickMarker) return;
-    const points = kind === 'catalog' ? layer.points : debrisLayer.points;
-    const attr = points.geometry.getAttribute('position') as THREE.BufferAttribute;
-    if (!attr || index >= attr.count) return;
-    pickMarkerPos.fromBufferAttribute(attr, index);
-    pickMarkerKind = kind;
-    pickMarker.removeAttribute('hidden');
-  }
-
-  function clearPickMarker() {
-    pickMarkerKind = null;
-    pickMarker?.setAttribute('hidden', '');
-  }
-
-  /** 每帧把标记投影到屏幕；转到球背面或跑出视口时收起，避免「贴在天空上」。 */
-  function updatePickMarker() {
-    if (!pickMarker || !pickMarkerKind) return;
-    // 与标注层同一判据：从锚点指向相机的方向与锚点法线同向，说明它在正面。
-    const camPos = rig.camera.getWorldPosition(new THREE.Vector3());
-    const toCam = camPos.clone().sub(pickMarkerPos);
-    if (pickMarkerPos.dot(toCam) <= 0) {
-      pickMarker.style.opacity = '0';
-      return;
-    }
-    const p = pickMarkerPos.clone().project(rig.camera);
-    if (p.z > 1) {
-      pickMarker.style.opacity = '0';
-      return;
-    }
-    const x = ((p.x + 1) / 2) * window.innerWidth;
-    const y = ((1 - p.y) / 2) * window.innerHeight;
-    const inside = x > -24 && x < window.innerWidth + 24 && y > -24 && y < window.innerHeight + 24;
-    pickMarker.style.opacity = inside ? '1' : '0';
-    pickMarker.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
-  }
-
-  // 编目名称按需加载。卡片第一次打开时才去取这份 223 KB 的附表，
-  // 取到之前卡片照常显示编号与读数，不阻塞任何交互。
-  let catalogNames: CatalogNames | null = null;
-  let namesPending = false;
-  /** 当前卡片对应的点索引，供名称迟到时回填。 */
-  let pendingNameIndex: number | null = null;
-  /** 卡片的锚点（点选处的屏幕坐标），名称迟到后重新排版时还要用。 */
-  let pickAnchor: { x: number; y: number } | null = null;
-
-  function ensureNames(): void {
-    if (catalogNames || namesPending) return;
-    namesPending = true;
-    void loadCatalogNames()
-      .then((names) => {
-        catalogNames = names;
-        // 名称到得比卡片晚时补一次：读者已经打开卡片，不该看到永远空着的名字。
-        if (pickCard && !pickCard.hasAttribute('hidden') && pendingNameIndex !== null) {
-          const n = names[pendingNameIndex];
-          if (n) {
-            pickName!.textContent = n;
-            // 名称比占位的「编目号 12345」长，可能把标题挤成两行。
-            // 卡片高度变了就要重新夹一次，否则会往下长到底部 HUD 背后。
-            if (pickAnchor) placePick(pickAnchor.x, pickAnchor.y);
-          }
-        }
-      })
-      .catch((err) => {
-        console.warn('编目名称加载失败，读数卡将只显示编号：', err);
-      })
-      .finally(() => {
-        namesPending = false;
-      });
-  }
-
-  function catalogNameAt(index: number): string | null {
-    const n = catalogNames?.[index];
-    return n && n.length > 0 ? n : null;
-  }
-
-  /**
-   * 静默拉取名称表。
-   *
-   * 与 ensureNames 的区别：它不回填读数卡，也不要求卡片已打开。
-   * 探针在悬停时就调用它，于是读者真正点下去时名称通常已经在内存里，
-   * 卡片不会先闪一下编目号再变成名字。
-   */
-  function ensureNamesQuiet(): void {
-    ensureNames();
-  }
-
-  /**
-   * 把卡片放到点选处附近，并保证不出界。
-   *
-   * 尺寸必须现量，不能写死：碎片卡四行读数实测 162px，编目卡三行 162px、
-   * 名称换成两行时会更高。写死 150 时底边会被裁掉 12px，还会压到底部 HUD 上。
-   * 先去掉 hidden 再量，隐藏元素的 offsetWidth/Height 为 0。
-   */
-  function placePick(x: number, y: number) {
-    if (!pickCard) return;
-    pickCard.removeAttribute('hidden');
-    const w = pickCard.offsetWidth;
-    const h = pickCard.offsetHeight;
-    const margin = 12;
-    // 底部 HUD 是满宽固定条，卡片不能盖住章节刻度。
-    const hud = document.querySelector<HTMLElement>('.hud-bottom');
-    const hudTop = hud ? hud.getBoundingClientRect().top : window.innerHeight;
-    const maxTop = Math.min(window.innerHeight, hudTop) - h - margin;
-    pickCard.style.left = `${Math.max(margin, Math.min(window.innerWidth - w - margin, x + 14))}px`;
-    pickCard.style.top = `${Math.max(margin, Math.min(maxTop, y - 12))}px`;
-  }
-
-  function showPick(x: number, y: number, kind: string, name: string, rows: [string, string][]) {
-    if (!pickCard || !pickKind || !pickName || !pickRows) return;
-    pickKind.textContent = kind;
-    pickName.textContent = name;
-    pickRows.replaceChildren();
-    for (const [k, v] of rows) {
-      const dt = document.createElement('dt');
-      dt.textContent = k;
-      const dd = document.createElement('dd');
-      dd.className = 'mono';
-      dd.textContent = v;
-      pickRows.append(dt, dd);
-    }
-    placePick(x, y);
-  }
-
-  pickClose?.addEventListener('click', hidePick);
-
-  // Esc 关闭读数卡。卡片自身不是模态，读者点开球上任意一点后
-  // 注意力在画面上，回到键盘时最自然的动作就是按 Esc；
-  // 只留右上角的小叉时，实测多数人先试着按键而卡片不动。
-  // Esc 的两级含义：先关心自己的状态（读数卡开着就关卡片），
-  // 卡片已经关了才撤销筛选。用一个键同时做两件事时，顺序很重要：
-  // 反过来的话，读者看着卡片按 Esc，卡片不动、球却突然全亮，会更困惑。
-  window.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    // 探索模式是独立的一屏，Esc 先退出它，再谈筛选与卡片。
-    if (exploreActive) {
-      exploreRef?.close();
-      e.preventDefault();
-      return;
-    }
-    if (pickCard && !pickCard.hasAttribute('hidden')) {
-      hidePick();
-      e.preventDefault();
-      return;
-    }
-    const active = scenes.category !== null || scenes.group !== null || scenes.band !== null ||
-      scenes.bin !== null || scenes.horizon > 0;
-    if (active) {
-      scenes.applyIntent({ kind: 'reset' });
-      instruments.update(instrumentPayload());
-      legend.update(legendPayload());
-      announce('已清除筛选，画面恢复当前章节的默认视图。');
-      e.preventDefault();
-    }
+  const inspector = createInspector({
+    canvas, rig, scene, data, debris, layer, pastLayer, debrisLayer, positions, dPositions,
+    explore: exploreRef, step: () => story.state.id, touring: () => !!tourRef?.active,
+    setSpin, message,
   });
-
-  // ---------- 悬停探针 ----------
-  //
-  // 指针停在球上时，在指针旁报出最近那个点是什么。它是点选的低成本预览：
-  // 不点也能知道那里有什么，点下去才是完整读数卡。
-  //
-  // 节流到 ~15Hz：每次探测要遍历一万多个点，跟随 mousemove 的原始频率
-  // 会在低端机上把主线程占满。
-  const probeEl = document.getElementById('probe');
-  const probeLabel = document.getElementById('probe-label');
-  let probeAt = 0;
-  let probeTimer = 0;
-
-  /**
-   * 屏幕上一段像素对应多少场景单位。
-   *
-   * 拾取半径必须按屏幕像素换算，而不是写死一个「公里数」：
-   * 镜头拉远时同样的像素覆盖更大的实际距离，写死会让近景点不中、
-   * 远景一点就命中一大片。
-   */
-  function pickRadiusScene(px: number): number {
-    const vFov = (rig.camera.fov * Math.PI) / 180;
-    const worldPerPixel =
-      (2 * Math.tan(vFov / 2) * rig.distance * SCENE_EARTH_RADIUS) / window.innerHeight;
-    return worldPerPixel * px;
-  }
-
-  /**
-   * 把探针放到指针旁边，贴边时翻到另一侧。
-   *
-   * 探针宽度随读数文字变化（「已停止工作的载荷 · 36128 km」比「碎片 · 812 km」
-   * 宽一倍），写死一个偏移量会让它在右侧和底部越出视口：实测指针在 x=1406
-   * 时标签右边缘到 1598，而视口只有 1440。必须先写文字再量尺寸。
-   */
-  function positionProbe(clientX: number, clientY: number) {
-    if (!probeEl) return;
-    const margin = 8;
-    const w = probeEl.offsetWidth;
-    const h = probeEl.offsetHeight;
-    const left =
-      clientX + 14 + w > window.innerWidth - margin
-        ? Math.max(margin, clientX - 14 - w)
-        : clientX + 14;
-    const top =
-      clientY + 12 + h > window.innerHeight - margin
-        ? Math.max(margin, clientY - 12 - h)
-        : clientY + 12;
-    probeEl.style.transform = `translate3d(${left.toFixed(1)}px, ${top.toFixed(1)}px, 0)`;
-  }
-
-  function probeAtPoint(clientX: number, clientY: number) {
-    if (!probeEl || !probeLabel) return;
-    const ndc = {
-      x: (clientX / window.innerWidth) * 2 - 1,
-      y: -((clientY / window.innerHeight) * 2 - 1),
-    };
-    const radius = pickRadiusScene(9);
-
-    const hitDebris = debrisLayer.points.visible
-      ? picker.pick(debrisLayer.points, rig.camera, ndc, radius)
-      : null;
-    if (hitDebris) {
-      const o = hitDebris.index * debris.meta.stride;
-      const g = debris.meta.groups[Math.round(debris.points[o + debris.offset.groupId])];
-      const norad = Math.round(debris.points[o + debris.offset.noradId]);
-      probeLabel.textContent = `${g?.label ?? '碎片'} · ${debris.points[
-        o + debris.offset.perigeeKm
-      ].toFixed(0)} km · ${norad}`;
-      // 先显示再定位：隐藏元素的 offsetWidth 为 0，量不到真实宽度。
-      probeEl.removeAttribute('hidden');
-      positionProbe(clientX, clientY);
-      return;
-    }
-
-    if (layer.points.visible) {
-      const hit = picker.pick(layer.points, rig.camera, ndc, radius, (i) => launchYears[i] <= layer.yearMax);
-      if (hit) {
-        const o = hit.index * stride;
-        const cat = Math.round(catalog[o + offset.category]);
-        // 名称表没到之前只给编目号：探针每帧都在跑，不能等一次网络往返。
-        const name = catalogNameAt(hit.index);
-        probeLabel.textContent = name
-          ? `${name} · ${catalog[o + offset.perigeeKm].toFixed(0)} km`
-          : `${KIND_LABEL[cat] ?? '未分类'} · ${catalog[o + offset.perigeeKm].toFixed(0)} km`;
-        // 名称一旦取回来，探针也要能显示它。第一次探测到对象时顺手拉一次附表；
-        // 它在后台加载，不阻塞这次读数。
-        if (!name) ensureNamesQuiet();
-        probeEl.removeAttribute('hidden');
-        positionProbe(clientX, clientY);
-        return;
-      }
-    }
-
-    probeEl.setAttribute('hidden', '');
-  }
-
-  canvas.addEventListener('pointermove', (e) => {
-    // 拖动视角时不报读数：读者在做另一件事，弹一个标签只会碍事。
-    if (rig.lastDragDistance > 6 && e.buttons !== 0) {
-      probeEl?.setAttribute('hidden', '');
-      return;
-    }
-    const now = performance.now();
-    if (now - probeAt < 66) {
-      // 落在节流窗口里：记下最后一次位置，窗口结束时补一次，
-      // 避免指针停住后读数停在旧位置。
-      window.clearTimeout(probeTimer);
-      probeTimer = window.setTimeout(() => probeAtPoint(e.clientX, e.clientY), 70);
-      return;
-    }
-    probeAt = now;
-    probeAtPoint(e.clientX, e.clientY);
+  closePickCard = inspector.close;
+  mountControls({
+    openMethods,
+    rig, story, globe, steps: ALL_STEPS, starts: CHAPTER_STARTS,
+    stars: show => { starfield.points.visible = show; }, paths: inspector.setPaths,
+    toggleSpin: () => setSpin(!rotating),
   });
-
-  canvas.addEventListener('pointerleave', () => probeEl?.setAttribute('hidden', ''));
-  window.addEventListener('scroll', () => probeEl?.setAttribute('hidden', ''), { passive: true });
-
-  canvas.addEventListener('click', (e) => {
-    // 拖动视角时不弹卡：相机把按下到抬起的位移记在 lastDragDistance 里，
-    // 位移小于 6 像素才算点击。没有这个判断的话，每次转完视角都会弹出一张卡。
-    if (rig.lastDragDistance > 6) return;
-    const ndc = {
-      x: (e.clientX / window.innerWidth) * 2 - 1,
-      y: -((e.clientY / window.innerHeight) * 2 - 1),
-    };
-
-    // 命中半径按屏幕像素换算，约 11 像素：比一个光点略大，
-    // 又不会在点云密集处一次命中半个屏幕。
-    const maxKm = pickRadiusScene(11);
-
-    // 先试碎片层（它通常在上面），再试编目层
-    const hitDebris = debrisLayer.points.visible
-      ? picker.pick(debrisLayer.points, rig.camera, ndc, maxKm)
-      : null;
-    if (hitDebris) {
-      const i = hitDebris.index;
-      const o = i * debris.meta.stride;
-      const g = debris.meta.groups[Math.round(debris.points[o + debris.offset.groupId])];
-      const norad = Math.round(debris.points[o + debris.offset.noradId]);
-      // 碎片卡不依赖编目名称表。清掉待回填索引，否则名称迟到时会把
-      // 上一张编目卡的标题写到这张碎片卡上。
-      pendingNameIndex = null;
-      setPickMarker(i, 'debris');
-      showPick(hitDebris.screenX, hitDebris.screenY, g?.label ?? '碎片', `编目号 ${norad}`, [
-        ['近地点', `${debris.points[o + debris.offset.perigeeKm].toFixed(1)} km`],
-        ['远地点', `${debris.points[o + debris.offset.apogeeKm].toFixed(1)} km`],
-        ['倾角', `${debris.points[o + debris.offset.inclDeg].toFixed(2)}°`],
-        ['所属事件', g?.event ?? '-'],
-      ]);
-      return;
-    }
-
-    if (!layer.points.visible) return;
-    const hit = picker.pick(layer.points, rig.camera, ndc, maxKm, (i) => {
-      // 只接受当前可见的点：被年份或高度筛掉的点不该能被点到，
-      // 否则用户会点中一个画面上根本不存在的对象。
-      const y = layer.yearMax;
-      const yy = launchYears[i];
-      return yy <= y;
-    });
-    if (!hit) {
-      hidePick();
-      return;
-    }
-    const o = hit.index * stride;
-    const cat = Math.round(catalog[o + offset.category]);
-    const yr = catalog[o + offset.launchYear];
-    const norad = Math.round(catalog[o + offset.noradId]);
-    // 卡片标题优先给对象名，名称到齐后替换掉占位的编目号。
-    // 「名称 + 编目号」两行都在才是可核对的身份：名称会重名，
-    // 编目号不会；只给其中一个，读者都无法拿去 CelesTrak 查。
-    pendingNameIndex = hit.index;
-    pickAnchor = { x: hit.screenX, y: hit.screenY };
-    ensureNames();
-    setPickMarker(hit.index, 'catalog');
-    const title = catalogNameAt(hit.index) ?? `编目号 ${norad}`;
-    showPick(hit.screenX, hit.screenY, KIND_LABEL[cat] ?? '未分类', title, [
-      ['编目号', String(norad)],
-      ['近地点', `${catalog[o + offset.perigeeKm].toFixed(1)} km`],
-      ['轨道类型', orbitClassName(catalog[o + offset.orbitClass])],
-      ['发射年', yr > 0 ? String(yr) : '未记录'],
-    ]);
-  });
+  setSpin(rotating);
+  const pointLayers = [layer, pastLayer, debrisLayer];
+  for (const points of pointLayers) points.pixelRatio = renderer.getPixelRatio();
 
   // ---------- 渲染循环 ----------
   // THREE.Clock 在新版本里已标记弃用（控制台每次启动都会警告一次）。
@@ -1821,7 +1513,7 @@ async function main(): Promise<void> {
    * 自适应画质。
    *
    * 评审现场的设备不可控，集成显卡上 16,000 个点加辉光可能掉到 25 帧。
-   * 掉帧时先降像素比，再降点的亮度叠加：这两项对观感的影响最小，
+   * 掉帧时分档降像素比，点的屏幕尺寸和透明度保持不变，
    * 而构图的判断力保留。只降不升，避免在阈值附近来回抖。
    *
    * 判定用连续两次采样（约 2 秒）都低于 42 帧才动手，避免加载瞬间的
@@ -1837,36 +1529,41 @@ async function main(): Promise<void> {
     if (lowStreak < 2) return;
     lowStreak = 0;
     qualityStep += 1;
-    if (qualityStep === 1) {
-      renderer.setPixelRatio(Math.min(1.25, renderer.getPixelRatio()));
-      if (readQuality) readQuality.textContent = `${renderer.getPixelRatio().toFixed(2)}x`;
-    } else {
-      layer.setOpacity(0.55);
-      debrisLayer.setOpacity(0.9);
-      layer.setGhostOpacity(0.08);
-    }
+    const ratio = Math.min(qualityStep === 1 ? 1.25 : 1, renderer.getPixelRatio());
+    renderer.setPixelRatio(ratio);
+    for (const points of pointLayers) points.pixelRatio = ratio;
+    if (readQuality) readQuality.textContent = `${ratio.toFixed(2)}x`;
   }
 
+  const modelDialog = document.getElementById('model-dialog') as HTMLDialogElement;
   function frame(timestamp?: number): void {
+    // 放大窗口有自己的按需渲染器。此时暂停后方地球，关闭后从新时刻继续。
+    if (modelDialog.open) {
+      modelDialog.addEventListener('close', () => {
+        timer.reset();
+        requestAnimationFrame(frame);
+      }, { once: true });
+      return;
+    }
     timer.update(timestamp);
     const dt = Math.min(0.1, timer.getDelta());
 
-    story.update();
+    if (!exploreActive) story.update();
     // 探索模式下叙事层已经退场，相机由读者控制；这里只推进插值与自转。
     rig.update(dt);
-    starfield.update(dt);
+    if (rotating) starfield.update(dt);
     overlays.update(dt);
-    updatePickMarker();
-    annotations.update(rig.camera, {
+    inspector.update();
+    if (!exploreActive) annotations.update(rig.camera, {
       yearMax: scenes.yearMax,
       years: scenes.horizon * 200,
-      remaining: remainingAt(scenes.horizon * 200),
+      remaining: remainingAt(figures.bandFigures, Math.round(scenes.horizon * 200)),
     });
-    if (exploreActive && exploreRef?.state().compare) exploreRender();
+    if (exploreActive && exploreRef?.view.compare) exploreRender();
     else renderer.render(scene, rig.camera);
 
     frames += 1;
-    fpsAccum += dt;
+    fpsAccum += timer.getDelta();
     if (fpsAccum >= 0.5) {
       fps = frames / fpsAccum;
       frames = 0;
@@ -1890,14 +1587,14 @@ async function main(): Promise<void> {
       reportBottomInset();
       updateScaleBar();
       if (readYear && yearField) {
-        const y = scenes.yearMax;
+        const y = exploreActive ? null : scenes.yearMax;
         if (y === null) {
           // 不筛选时这一格没有信息量，收起来而不是显示「全部」，
           // 仪器面板上不出现空转的字段。
           yearField.setAttribute('hidden', '');
         } else {
           yearField.removeAttribute('hidden');
-          readYear.textContent = String(y);
+          readYear.textContent = `${y} 年${y === figures.historyLastYear ? '快照' : '末'}`;
         }
       }
     }
@@ -1923,67 +1620,28 @@ async function main(): Promise<void> {
     document.body.classList.remove('is-veiled');
   });
 
-  /**
-   * 锚点跳转的收尾。
-   *
-   * jumpTo 内部会反复量、反复跳，直到步骤下标与坐标同时对上。但它有一个
-   * 时间上限：面板换高、字体回流可能比它更久。实测手机端打开
-   * #growth-intro，落位瞬间是对的，一秒后正文高度变化又把目标步推下去，
-   * 画面停在它的前一步。这里在之后几个时间点再补跳几次，每次都以
-   * 「当前布局」重新算，因此后面到来的回流也能被跟上。
-   */
-  function settleOnStep(id: string) {
-    for (const delay of [0, 350, 800, 1400, 2100]) {
-      window.setTimeout(() => story.jumpTo(id), delay);
+  // 仅在切步时更新地址，保留正在查看的对象锚点。避免定时器打断手动滚动。
+  function followHash() {
+    const id = location.hash.slice(1);
+    const target = parseObjectAnchor(location.hash);
+    if (id === 'methods') openMethods();
+    else if (target) inspector.locate(target.id, target.view);
+    else if (sceneById.has(id)) {
+      inspector.close();
+      exploreRef?.close();
+      tourRef?.close();
+      story.jumpTo(id);
     }
   }
-
-  // ---------- 章节深链 ----------
-  //
-  // 评审现场经常要「直接翻到第五章」，而 20 步的滚动叙事只能靠滚轮找。
-  // 支持 #step-id 形式的锚点：带锚点打开时直接落到那一步，
-  // 章节变化时把地址栏同步过去。地址用 replaceState，不制造一堆历史记录，
-  // 读者按浏览器后退仍然是离开页面，而不是在章节之间跳。
-  //
-  // 图例上的「复制本步链接」复用的就是这套锚点。
-  {
-    const validIds = new Set(ALL_STEPS.map((s) => s.id));
-    const initial = decodeURIComponent(location.hash.replace(/^#/, '')).trim();
-    if (validIds.has(initial)) {
-      // 两帧之后再跳：第一帧让字体与布局落定，第二帧让 canvas 尺寸稳定。
-      // 实测单帧时落点会偏，因为 scrollStory 量区间时图片/字体还会把页面撑高。
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          settleOnStep(initial);
-          // 落位之后把区间再量一次，并把地址栏对齐到真正进入的那一步。
-          window.setTimeout(() => {
-            window.history.replaceState(null, '', `#${story.state.id}`);
-          }, 320);
-        })
-      );
-    }
-    let lastHash = '';
-    window.setInterval(() => {
-      const id = story.state.id;
-      if (!id || id === lastHash) return;
-      lastHash = id;
-      if (validIds.has(id)) {
-        window.history.replaceState(null, '', `#${id}`);
-      }
-    }, 400);
-
-    // 同一页面内改锚点不会重新加载，上面的首屏逻辑只在冷启动时跑一次。
-    // 评委在现场常把链接粘到地址栏回车（同标签），这里补一次 hashchange，
-    // 否则地址变了画面不动，看起来像链接失效。
-    window.addEventListener('hashchange', () => {
-      const id = decodeURIComponent(location.hash.replace(/^#/, '')).trim();
-      if (!validIds.has(id)) return;
-      // 已经停在这一步就不动：下面那个定时器还会把 hash 写回当前步，
-      // 此时再跳一次会让平滑滚动与它自己打架。
-      if (story.state.id === id) return;
-      settleOnStep(id);
-    });
-  }
+  followHash();
+  window.addEventListener('hashchange', followHash);
+  let previousId = story.state.id;
+  story.onStep(({ id }) => {
+    if (id === previousId || exploreActive) return;
+    previousId = id;
+    if (location.hash === '#methods' && methodsEl && methodsEl.getBoundingClientRect().top <= 1) return;
+    if (id && !location.hash.startsWith('#object-')) window.history.replaceState(null, '', `#${id}`);
+  });
 
   frame();
 
@@ -2044,6 +1702,11 @@ async function main(): Promise<void> {
             groupMask: debrisLayer.groupMask,
             categoryMask: layer.categoryMask,
             zoom: +rig.distance.toFixed(3),
+            compare: s?.compare,
+            wipe: s?.wipe,
+            leftCount: s?.compare ? launchYears.reduce((n, _, i) => n + Number(pastLayer.accepts(i)), 0) : null,
+            visibleCount: s?.catalogVisible ? launchYears.reduce((n, _, i) => n + Number(layer.accepts(i)), 0) : 0,
+            eventCount: debrisLayer.points.visible ? dIncl.reduce((n, _, i) => n + Number(debrisLayer.accepts(i)), 0) : 0,
           };
         },
       },

@@ -11,8 +11,8 @@
  * 用法：node scripts/verify-data.mjs
  * 退出码：0 全部一致；1 存在不一致
  */
+import * as satellite from 'satellite.js';
 import { readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -120,7 +120,7 @@ async function main() {
   const bin = await readFile(path.join(PUB, 'catalog.bin'));
   const f32 = new Float32Array(bin.buffer, bin.byteOffset, bin.byteLength / 4);
   expectEqual('float 数量', f32.length, catalogMeta.count * catalogMeta.stride);
-  expectEqual('对象数', catalogMeta.count, catalogMeta.count, '个');
+  expectEqual('对象数', f32.length / catalogMeta.stride, catalogMeta.count, '个');
 
   const idx = (name) => {
     const i = catalogMeta.fields.indexOf(name);
@@ -153,7 +153,7 @@ async function main() {
   }
   expectEqual('解算失败数', nan, catalogMeta.failed, '个');
   expectEqual('近地轨道(<2000km)', leo, catalogMeta.orbitClasses.LEO, '个');
-  expectEqual('工作中载荷', working, catalogMeta.categories['工作中的载荷'], '个');
+  expectEqual('工作中载荷', working, catalogMeta.categories['正常运行的载荷'], '个');
 
   // 位置量级检查：地固坐标的模应落在合理区间。
   // 上限取 50 万公里：编目里含少量大偏心率科学卫星（例如 TESS 的月球共振轨道，
@@ -183,28 +183,46 @@ async function main() {
   const hi = Object.fromEntries(header.map((h, i) => [h, i]));
   let inOrbit = 0;
   let workingSatcat = 0;
+  const current = new Map();
+  const statuses = new Map();
+  let earthOrbit = 0;
   for (let i = 1; i < satLines.length; i += 1) {
     const c = splitCsvLine(satLines[i]);
     if ((c[hi.DECAY_DATE] ?? '').trim()) continue;
     inOrbit += 1;
+    current.set(Number(c[hi.NORAD_CAT_ID]), c);
+    if (c[hi.ORBIT_CENTER] === 'EA' && c[hi.ORBIT_TYPE] === 'ORB') earthOrbit++;
+    if (c[hi.OBJECT_TYPE] === 'PAY') {
+      const code = c[hi.OPS_STATUS_CODE];
+      statuses.set(code, 1 + (statuses.get(code) ?? 0));
+    }
     if ((c[hi.OBJECT_TYPE] ?? '').trim() === 'PAY' && (c[hi.OPS_STATUS_CODE] ?? '').trim() === '+') {
       workingSatcat += 1;
     }
   }
   expectEqual('SATCAT 在轨总数', inOrbit, population.inOrbit, '个');
-  expectEqual('SATCAT 工作中的载荷', workingSatcat, population.workingPayloads, '个');
+  expectEqual('SATCAT 正常运行的载荷', workingSatcat, population.workingPayloads, '个');
   expectEqual(
     '在轨构成合计 = 在轨总数',
     population.breakdownSum,
     population.inOrbit,
     '个'
   );
-  expectEqual(
-    '无公开根数 = 在轨 − 可定位',
-    population.inOrbit - catalogMeta.count,
-    population.inOrbit - catalogMeta.count,
-    '个'
-  );
+  expectEqual('独立绕地编目记录 EA/ORB', population.earthOrbit, earthOrbit);
+  expectEqual('非运行载荷只计状态 −', population.failedPayloadsTracked, statuses.get('-'));
+  expectEqual('延长任务载荷单列', population.breakdown.find(b => b.key === 'extended')?.count, statuses.get('X'));
+  let missing = 0;
+  let wrongCategory = 0;
+  for (let i = 0; i < catalogMeta.count; i++) {
+    const row = current.get(f32[i * s + idx('noradId')]);
+    if (!row) { missing++; continue; }
+    const type = row[hi.OBJECT_TYPE];
+    const expected = type === 'PAY' ? Number(row[hi.OPS_STATUS_CODE] !== '+') :
+      type === 'R/B' ? 2 : type === 'DEB' ? 3 : 4;
+    if (f32[i * s + idx('category')] !== expected) wrongCategory++;
+  }
+  expectEqual('主点云未匹配到未再入编目记录', missing, 0, '个');
+  expectEqual('主点云与 SATCAT 类别不一致', wrongCategory, 0, '个');
   expectTrue(
     '可定位数 < 在轨总数（页面核心论点）',
     catalogMeta.count < population.inOrbit,
@@ -226,21 +244,30 @@ async function main() {
   // ---------- 4. 碎片群统计 ----------
   console.log('\n[4] 碎片群 data/raw/*debris.tle');
   const groups = [
-    { file: 'fengyun-1c-debris.tle', key: 'fengyun1c' },
-    { file: 'cosmos-2251-debris.tle', key: 'cosmos2251' },
-    { file: 'iridium-33-debris.tle', key: 'iridium33' },
+    { file: 'fengyun-1c-debris.tle', key: 'fengyun1c', parent: 25730, prefix: 'FENGYUN 1C DEB' },
+    { file: 'cosmos-2251-debris.tle', key: 'cosmos2251', parent: 22675, prefix: 'COSMOS 2251 DEB' },
+    { file: 'iridium-33-debris.tle', key: 'iridium33', parent: 24946, prefix: 'IRIDIUM 33 DEB' },
   ];
+  function median(values) {
+    const m = (values.length - 1) / 2;
+    return (values[Math.floor(m)] + values[Math.ceil(m)]) * 0.5;
+  }
   let debrisTotal = 0;
   for (const g of groups) {
-    const recs = splitTle(await readFile(path.join(RAW, g.file), 'utf8'));
+    // 从原表独立剔除已知母体，随后逐条查验其余编号的类型、名称和在轨状态。
+    const raw = splitTle(await readFile(path.join(RAW, g.file), 'utf8'));
+    const recs = g.records = raw.filter(r => Number(r.line1.slice(2, 7)) !== g.parent);
+    expectTrue(`${g.key} 每条均为该家族的在轨碎片`, recs.every(r => {
+      const row = current.get(Number(r.line1.slice(2, 7)));
+      return row?.[hi.OBJECT_TYPE] === 'DEB' && row[hi.OBJECT_NAME].startsWith(g.prefix);
+    }));
     const meta = debrisMeta.groups.find((m) => m.key === g.key);
     expectTrue(`${g.key} 分组存在`, Boolean(meta), meta?.label ?? '');
     if (!meta) continue;
     expectEqual(`${g.key} 对象数`, recs.length, meta.count, '个');
 
     const perigees = recs.map((r) => perigeeOf(r.line2)).sort((a, b) => a - b);
-    const median = perigees[Math.floor(perigees.length / 2)];
-    expectEqual(`${g.key} 近地点中位数`, +median.toFixed(1), meta.perigeeMedianKm, 'km');
+    expectEqual(`${g.key} 近地点中位数`, +median(perigees).toFixed(1), meta.perigeeMedianKm, 'km');
     const above800 = perigees.filter((p) => p >= 800).length;
     expectEqual(`${g.key} ≥800km 数量`, above800, meta.above800km, '个');
     debrisTotal += recs.length;
@@ -251,6 +278,10 @@ async function main() {
   console.log('\n[5] 运行时碎片数据 public/data/debris.tle');
   const runtimeDebris = splitTle(await readFile(path.join(PUB, 'debris.tle'), 'utf8'));
   expectEqual('运行时碎片条数', runtimeDebris.length, debrisMeta.total, '个');
+
+  const rawDebris = groups.flatMap(g => g.records);
+  expectTrue('运行时根数逐行对应原始碎片，无母体', runtimeDebris.every((r, i) =>
+    r.line1 === rawDebris[i]?.line1 && r.line2 === rawDebris[i]?.line2));
 
   // ---------- 5b. 碎片点云 debris.bin 与根数一致 ----------
   //
@@ -277,7 +308,7 @@ async function main() {
   const inclByGroup = new Map();
   const perigeeHist = new Map();
   for (const g of groups) {
-    const recs = splitTle(await readFile(path.join(RAW, g.file), 'utf8'));
+    const recs = g.records;
     const gi = debrisMeta.groupKeys.indexOf(g.key);
     const incls = [];
     for (const r of recs) {
@@ -302,7 +333,7 @@ async function main() {
     inclByGroup.set(g.key, {
       min: +incls[0].toFixed(1),
       max: +incls[incls.length - 1].toFixed(1),
-      median: +incls[Math.floor(incls.length / 2)].toFixed(1),
+      median: +median(incls).toFixed(1),
     });
   }
   expectEqual('近地点与根数不一致的点', mismatchPerigee, 0, '个');
@@ -335,25 +366,15 @@ async function main() {
   expectEqual('位置无效的碎片', badRadius, 0, '个');
   expectTrue('碎片最高未超出低轨范围', maxAlt < 3500, `最高 ${maxAlt.toFixed(0)} km`);
 
-  // 风云一号C 的高度分布：第三章的核心图，逐箱与 summary.json 对齐
-  const summary = JSON.parse(await readFile(path.join(ROOT, 'data', 'summary.json'), 'utf8'));
-  if (summary.debrisClouds?.fengyun1c?.altitude?.histogram) {
-    let bandMismatch = 0;
-    for (const b of summary.debrisClouds.fengyun1c.altitude.histogram) {
-      const got = perigeeHist.get(b.lo) ?? 0;
-      if (got !== b.count) {
-        bandMismatch += 1;
-        console.log(`        偏差 ${b.range}: 点云 ${got} / 记录 ${b.count}`);
-      }
-    }
-    expectEqual('风云一号C 高度分箱不一致数', bandMismatch, 0, '箱');
-  } else {
-    expectTrue('summary.json 含风云一号C 高度直方图', false, '缺失');
+  // summary.json 保留的是包含母体的原始统计。这里按碎片身份过滤后再独立分箱。
+  const expectedBins = new Map();
+  for (const r of groups[0].records) {
+    const lo = Math.floor(perigeeOf(r.line2) / 50) * 50;
+    expectedBins.set(lo, 1 + (expectedBins.get(lo) ?? 0));
   }
-
-  // 碎片云高度分布的形态：主峰必须落在 800 km 以上，
-  // 且相邻两箱（750-800 与 800-850）应构成双峰主峰，这是全片的核心论点，
-  // 如果数据变了导致形态不成立，页面结论就要重写，因此在这里设一道闸。
+  const bounds = new Set([...perigeeHist.keys(), ...expectedBins.keys()]);
+  expectEqual('风云一号C 高度分箱不一致数',
+    [...bounds].filter(lo => expectedBins.get(lo) !== perigeeHist.get(lo)).length, 0, '箱');
   const peakLo = [...perigeeHist.entries()].sort((a, b) => b[1] - a[1])[0];
   expectTrue(
     '风云一号C 主峰高于 750 km',
@@ -399,7 +420,7 @@ async function main() {
 
   let overlap = 0;
   for (const g of groups) {
-    const recs = splitTle(await readFile(path.join(RAW, g.file), 'utf8'));
+    const recs = g.records;
     for (const r of recs) if (idSet.has(r.line2.slice(2, 7).trim())) overlap += 1;
   }
   expectEqual('碎片与编目重叠数', overlap, 0, '个');
@@ -466,6 +487,7 @@ async function main() {
   }
 
   const lastYear = hist.lastYear;
+  expectEqual('历史序列末年与点云历元一致', lastYear, new Date(catalogMeta.epoch).getUTCFullYear(), '年');
   const yearTotal = (y) =>
     histRecs.filter((r) => r.ly <= y && (r.dy === null || r.dy > y)).length;
   const yearDebris = (y) =>
@@ -608,11 +630,30 @@ async function main() {
     `${highRemain} / ${lastProj.totalRemaining}`
   );
 
+  console.log('\n[轨道状态] public/data/velocity.bin');
+  const vb = await readFile(path.join(PUB, 'velocity.bin'));
+  const records = [...catalogRecs, ...runtimeDebris];
+  expectEqual('速度表字节数', vb.byteLength, 12 * records.length);
+  expectEqual('编目和事件群合并后编号唯一', new Set(records.map(r => r.line1.slice(2, 7))).size, records.length);
+  expectTrue('位置及速度共用历元', catalogMeta.epoch === debrisMeta.epoch);
+  const epoch = new Date(catalogMeta.epoch);
+  const gmst = satellite.gstime(epoch);
+  let badVelocity = 0;
+  for (const [i, { line1, line2 }] of records.entries()) {
+    const state = satellite.propagate(satellite.twoline2satrec(line1, line2), epoch);
+    if (!state?.velocity || 12*(i+1) > vb.byteLength) { badVelocity++; continue; }
+    // 只变换惯性速度的基向量。与生成器的手写矩阵分开，调用库的旋转函数复算。
+    const v = satellite.eciToEcf(state.velocity, gmst);
+    const error = Math.hypot(v.x-vb.readFloatLE(i*12), v.y-vb.readFloatLE(i*12+4), v.z-vb.readFloatLE(i*12+8));
+    if (!(error < 1e-6)) badVelocity++;
+  }
+  expectEqual('逐条 SGP4 复算速度误差超限或无效', badVelocity, 0, '个');
+
   // ---------- 汇总 ----------
   console.log('\n' + '='.repeat(60));
   if (failures === 0) {
     console.log(`全部核对通过：${checks} 项`);
-    console.log('页面上的每一个读数均可由此脚本从原始数据复现。');
+    console.log('已核对本版数据总量、分类、事件样本、历史与外推以及速度表。');
   } else {
     console.log(`${checks} 项核对中 ${failures} 项不一致，请检查数据生成流程。`);
     process.exit(1);

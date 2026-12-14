@@ -1,10 +1,6 @@
-/**
- * 运行时数据加载。
- *
- * 对外只暴露一个 loadSceneData()：把页面需要的全部数据一次取回。
- * 数据全部是构建期生成的静态文件，运行期不访问任何外部服务，
- * 因此答辩断网、评委离线打开都不会失败。
- */
+import { resourceUrl } from './resources';
+
+// 两份点云共用冻结历元。历史、名称与速度表由各自的加载器读取。
 
 /** 编目点云元信息。字段顺序必须与 catalog.bin 中的 stride 一致。 */
 export interface CatalogMeta {
@@ -30,16 +26,17 @@ export interface PopulationStats {
   sourceNote: string;
   totalCatalogued: number;
   inOrbit: number;
+  earthOrbit: number;
   workingPayloads: number;
   payloadsInOrbit: number;
   failedPayloadsTracked: number;
-  notWorkingPayloads: number;
+  otherPayloads: number;
   nonPayloadObjects: number;
-  nonWorkingShare: number;
+  outsideNormalPayloadShare: number;
   /** 在轨构成，按「是否还能工作」切分；合计等于在轨总数 */
   breakdown: { key: string; label: string; count: number; share: number }[];
   breakdownSum: number;
-  /** 按近地点高度的分布，覆盖全部编目在轨物体（含无公开根数者） */
+  /** 按近地点高度的分布，另计高度缺失或超出分箱范围的记录 */
   altitudeDistribution: {
     bands: {
       label: string;
@@ -220,28 +217,26 @@ export interface SceneData {
 }
 
 async function fetchJson<T>(url: string): Promise<{ data: T; bytes: number }> {
-  const res = await fetch(url);
+  const res = await fetch(resourceUrl(url));
   if (!res.ok) throw new Error(`${url} 加载失败：HTTP ${res.status}`);
   const text = await res.text();
-  return { data: JSON.parse(text) as T, bytes: text.length };
+  return { data: JSON.parse(text) as T, bytes: new TextEncoder().encode(text).byteLength };
 }
 
 /**
  * 把 SATCAT 的原始计数补进统计对象。
  *
- * SATCAT 里的对象按类型分为载荷、火箭残骸、碎片，而公开的 GP 轨道根数
- * 只维护其中一部分。两者的差值本身就是一个结论，因此在这里明确算出来，
- * 页面不需要自己推导。
+ * 本作采集的 GP 样本只覆盖部分未再入编目记录。
  */
 function deriveGap(population: PopulationStats, catalogMeta: CatalogMeta) {
   const renderableByType = catalogMeta.categories ?? {};
   const renderableTotal = catalogMeta.count;
-  const workingRenderable = renderableByType['工作中的载荷'] ?? 0;
+  const workingRenderable = renderableByType['正常运行的载荷'] ?? 0;
 
   return {
     renderableTotal,
     workingRenderable,
-    // 编目在轨但本页画不出：公开轨道根数已不再维护
+    // 差额只描述主点云覆盖范围，无法判断是否存在其他公开根数
     unrenderable: population.inOrbit - renderableTotal,
     workingShareOfRenderable: (workingRenderable / renderableTotal) * 100,
     workingShareOfCatalogued: (population.workingPayloads / population.inOrbit) * 100,
@@ -258,9 +253,18 @@ export interface LoadedData extends SceneData {
 const DATA_BASE = 'data/';
 
 async function fetchBuffer(url: string): Promise<ArrayBuffer> {
-  const res = await fetch(url);
+  const res = await fetch(resourceUrl(url));
   if (!res.ok) throw new Error(`${url} 加载失败：HTTP ${res.status}`);
   return res.arrayBuffer();
+}
+
+// 部分复制或错配的数据包可能仍是有效的 Float32 数组，必须先核对行宽、行数。
+function readPoints(file: string, buffer: ArrayBuffer, count: number, meta: CatalogMeta | DebrisMeta) {
+  if (!Number.isSafeInteger(count) || count <= 0 || !meta.stride || meta.stride !== meta.fields.length ||
+      buffer.byteLength !== count * meta.stride * Float32Array.BYTES_PER_ELEMENT) {
+    throw new Error(`${file} 与元数据不匹配，请使用同一版本的完整数据包。`);
+  }
+  return new Float32Array(buffer);
 }
 
 export async function loadSceneData(): Promise<LoadedData> {
@@ -272,7 +276,7 @@ export async function loadSceneData(): Promise<LoadedData> {
   const catalogMeta = metaRes.data;
   const population = popRes.data;
 
-  const catalog = new Float32Array(catalogBuf);
+  const catalog = readPoints('catalog.bin', catalogBuf, catalogMeta.count, catalogMeta);
   const idx = (name: string) => {
     const i = catalogMeta.fields.indexOf(name);
     if (i < 0) throw new Error(`catalog.bin 缺少字段：${name}`);
@@ -295,14 +299,14 @@ export async function loadSceneData(): Promise<LoadedData> {
   return { ...base, gap: deriveGap(population, catalogMeta) };
 }
 
-/** 碎片点云。与编目点云分开取，因为只有第三、四章需要它。 */
+/** 碎片点云。与主点云采用不同的字段和筛选维度。 */
 export async function loadDebrisData(): Promise<DebrisData> {
   const [metaRes, buf] = await Promise.all([
     fetchJson<DebrisMeta>(`${DATA_BASE}debris-meta.json`),
     fetchBuffer(`${DATA_BASE}debris.bin`),
   ]);
   const meta = metaRes.data;
-  const points = new Float32Array(buf);
+  const points = readPoints('debris.bin', buf, meta.total, meta);
   const idx = (name: string) => {
     const i = meta.fields.indexOf(name);
     if (i < 0) throw new Error(`debris.bin 缺少字段：${name}`);
@@ -328,14 +332,12 @@ export async function loadDebrisData(): Promise<DebrisData> {
 /**
  * 编目对象名。按行与 catalog.bin 的对象顺序一一对应。
  *
- * 为什么单独取、而且第一次点选才取：名称附表 223 KB，gzip 后 51 KB，
- * 比整个点云还大。绝大多数读者只看画面不点选，把它塞进首屏关键路径
- * 会白白拖慢第一章。真正需要它的时刻只有一个：卡片要写出对象名。
+ * 名称附表约 223 KiB，第一次检索或点选时加载，未打开对象卡也能先阅读。
  */
 export type CatalogNames = string[];
 
 export async function loadCatalogNames(): Promise<CatalogNames> {
-  const res = await fetch(`${DATA_BASE}catalog-names.txt`);
+  const res = await fetch(resourceUrl(`${DATA_BASE}catalog-names.txt`));
   if (!res.ok) throw new Error(`catalog-names.txt 加载失败：HTTP ${res.status}`);
   const text = await res.text();
   const lines = text.split(/\r?\n/);
@@ -351,4 +353,13 @@ export type HistoryDataWithSize = HistoryData & { bytes: number };
 export async function loadHistoryData(): Promise<HistoryDataWithSize> {
   const { data, bytes } = await fetchJson<HistoryData>(`${DATA_BASE}history.json`);
   return { ...data, bytes };
+}
+
+/** 快照速度以惯性系计，轴向转至历元地固坐标。顺序为编目、事件碎片。 */
+export async function loadVelocities(count: number) {
+  const buffer = await fetchBuffer(`${DATA_BASE}velocity.bin`);
+  if (buffer.byteLength !== count * 3 * Float32Array.BYTES_PER_ELEMENT) {
+    throw new Error('速度表与轨道编目不匹配');
+  }
+  return new Float32Array(buffer);
 }

@@ -5,7 +5,7 @@ import path from 'node:path';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
-  // 相对路径：产物可放在 GitHub Pages 的任意子路径下，也可直接本地打开
+  // 相对路径：产物可放在 GitHub Pages 的任意子路径下，也可由本地静态 HTTP 服务打开
   base: './',
   resolve: {
     alias: [

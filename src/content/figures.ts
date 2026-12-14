@@ -44,8 +44,9 @@ export interface BandFigure {
 }
 
 export interface Figures {
-  /** 编目在轨总数（含无公开轨道根数的对象） */
+  /** 快照里未记录再入日期的编目条数 */
   cataloguedInOrbit: number;
+  earthOrbit: number;
   /** 历史累计编目数（含已陨落） */
   cataloguedAllTime: number;
   /** 可获取公开轨道根数、因而能被逐一定位的对象数 */
@@ -53,19 +54,17 @@ export interface Figures {
   /**
    * 可定位集合按对象类别的构成。
    *
-   * 为什么要单独给一份：编目口径的构成（breakdown）含已再入与无根数对象，
+   * 为什么要单独给一份：编目口径的构成（breakdown）含未进入主点云的对象，
    * 与球上画出来的这一批不是同一批数据。仪器要能点选某一类并让球上亮起来，
    * 就必须用球上真实存在的那些点来分组，否则会出现「点 12,556 个碎片、
    * 球上只亮 2 个点」这种口径错位。
    */
   locatedByCategory: { key: number; label: string; count: number }[];
-  /** 编目中仍在工作、且可定位的载荷 */
+  /** 编目中正常运行且可定位的载荷 */
   locatedWorking: number;
-  /** 编目中仍在工作的载荷总数 */
+  /** 编目中正常运行的载荷总数 */
   workingPayloads: number;
-  /** 在轨物体中不在正常工作状态的比例（%） */
-  notWorkingShare: number;
-  /** 编目在轨但无公开轨道根数的对象数 */
+  /** 未被主点云收录的未再入编目条数 */
   notLocatable: number;
   /** 可定位集合中处于近地轨道（<2000 km）的数量与占比 */
   leo: { count: number; share: number };
@@ -195,8 +194,8 @@ function analyzeCatalog(data: LoadedData): Pick<
  * 还在工作的载荷先出现，未分类最后。着色用的编号与它一致。
  */
 const CATEGORY_KEYS: { key: number; label: string }[] = [
-  { key: 0, label: '工作中的载荷' },
-  { key: 1, label: '已停止工作的载荷' },
+  { key: 0, label: '正常运行的载荷' },
+  { key: 1, label: '其他载荷' },
   { key: 2, label: '火箭残骸' },
   { key: 3, label: '碎片' },
   { key: 4, label: '未分类' },
@@ -237,11 +236,12 @@ function analyzeDebris(
   return meta.groupKeys.map((key, g) => {
     const list = [...bins[g].entries()].sort((a, b) => a[0] - b[0]);
     const sorted = incls[g].sort((a, b) => a - b);
+    const mid = (sorted.length - 1) / 2;
     return {
       key,
       bins: list.map(([lo, count]) => ({ lo, hi: lo + 50, count })),
       inclMin: +sorted[0].toFixed(1),
-      inclMedian: +sorted[Math.floor(sorted.length / 2)].toFixed(1),
+      inclMedian: +((sorted[Math.floor(mid)] + sorted[Math.ceil(mid)]) / 2).toFixed(1),
       inclMax: +sorted[sorted.length - 1].toFixed(1),
     };
   });
@@ -294,12 +294,12 @@ export function buildFigures(
 
   return {
     cataloguedInOrbit: p.inOrbit,
+    earthOrbit: p.earthOrbit,
     cataloguedAllTime: p.totalCatalogued,
     located: stats.located,
     locatedWorking: stats.locatedWorking,
     locatedByCategory: stats.locatedByCategory,
     workingPayloads: p.workingPayloads,
-    notWorkingShare: p.nonWorkingShare,
     notLocatable: data.gap.unrenderable,
     leo: stats.leo,
     bands: stats.bands,

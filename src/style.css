@@ -1390,7 +1390,8 @@ em {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* 非零时长会给默认 transition-property: all 的投影标注也插入一帧过渡。 */
+    transition-duration: 0s !important;
   }
 }
 
@@ -1909,40 +1910,31 @@ em {
   transition: opacity 0.18s var(--ease);
 }
 
-.pg-cap {
-  position: absolute;
-  top: -14px;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 9.5px;
-  color: var(--ink-faint);
-  opacity: 0;
-  transition: opacity 0.18s var(--ease);
-  pointer-events: none;
+.pg-peaks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 10px;
 }
 
-/* 主峰两档默认显示数量：它们高度接近，不标数字读不出差别 */
-.pg-cap[data-peak='true'] {
-  opacity: 1;
-  color: var(--ink-dim);
+.pg-peak {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 1 0 126px;
+  gap: 6px;
+  padding: 0 6px;
+  min-height: 36px;
+  font-size: 12px;
+  border-block: 1px solid var(--line-strong);
+  color: var(--ink-mid);
 }
 
-.pg-col:hover .pg-fill {
-  opacity: 0.8;
-}
-
-.pg-col:hover .pg-cap {
-  opacity: 1;
-}
-
-.pg-col[data-active='true'] .pg-fill {
-  opacity: 1;
-}
-
-.pg-col[data-active='true'] .pg-cap {
-  opacity: 1;
-  color: var(--cat-debris);
-}
+.pg-peak strong { color: var(--cat-debris); font-size: 14px; }
+.pg-peak[aria-pressed='true'] { border-color: var(--cat-debris); color: var(--ink); }
+.pg-col[data-peak] .pg-fill { opacity: .78; }
+.pg-col:is(:hover,:focus-visible,[aria-pressed='true']) .pg-fill { opacity: 1; }
+.pg-col[aria-pressed='true'] .pg-fill { background: var(--accent); }
 
 .pg-col:focus-visible {
   outline: 1px solid var(--accent);
@@ -2452,7 +2444,7 @@ button.comp-row[data-active='true'] .comp-fill {
    位置改到视口底部中央：有筛选时才出现，不抢标题，也不与右下的仪器面板重叠。
    ========================================================================== */
 .legend-layer {
-  position: fixed;
+  position: absolute;
   z-index: 14;
   left: 50%;
   transform: translateX(-50%);
@@ -2584,17 +2576,30 @@ button.comp-row[data-active='true'] .comp-fill {
   }
 }
 
-/* 窄屏：筛选条改成整宽的一行，横向可滚，避免压住球的下缘 */
-@media (max-width: 1080px) {
+/* 收窄时，回显与清除操作放进页脚。章节目录和翻页按钮始终可用。 */
+@media (max-width: 1250px) {
   .legend-layer {
-    left: var(--gutter);
-    right: var(--gutter);
+    position: static;
+    flex: 1;
+    min-width: 0;
     transform: none;
     max-width: none;
   }
-  .filterbar {
-    width: 100%;
+  .legend-layer:not([hidden]) ~ :is(#chapters, .field-year) {
+    display: none;
   }
+  .filterbar {
+    justify-content: center;
+    gap: 6px;
+    padding: 0;
+    border: 0;
+    background: none;
+    backdrop-filter: none;
+  }
+  .filterbar-chip { flex: none; }
+  .filterbar-chip-text, .filterbar-clear { font-size: 12px; }
+  .filterbar-x { width: 30px; height: 28px; font-size: 16px; }
+  .filterbar-clear { min-height: 36px; padding-inline: 9px; }
   .filterbar-chips {
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -3200,8 +3205,7 @@ body.is-exploring .legend-layer,
 body.is-exploring .instrument-layer,
 body.is-exploring .anno-layer,
 body.is-exploring .next-cue,
-body.is-exploring .probe,
-body.is-exploring .pick-marker {
+body.is-exploring .methods {
   visibility: hidden;
   pointer-events: none;
 }

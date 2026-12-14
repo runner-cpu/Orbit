@@ -1,20 +1,21 @@
 {
-  "generatedAt": "2026-10-14T12:27:42.123Z",
+  "generatedAt": "2026-12-13T10:15:26.205Z",
   "source": "CelesTrak SATCAT",
   "sourceUrl": "https://celestrak.org/pub/satcat.csv",
-  "sourceNote": "CelesTrak 公开发布的卫星编目记录。在轨判据为 DECAY_DATE 字段为空；运行状态取自 OPS_STATUS_CODE，仅 \"+\" 计为正在工作。",
+  "sourceNote": "CelesTrak 公开发布的卫星编目记录。在轨判据为 DECAY_DATE 字段为空；运行状态取自 OPS_STATUS_CODE，仅 \"+\" 计为正常运行。含非绕地和对接记录。",
   "totalCatalogued": 71030,
   "inOrbit": 35328,
+  "earthOrbit": 35012,
   "workingPayloads": 16801,
   "payloadsInOrbit": 20290,
-  "failedPayloadsTracked": 1512,
-  "notWorkingPayloads": 3489,
+  "failedPayloadsTracked": 1496,
+  "otherPayloads": 3489,
   "nonPayloadObjects": 15038,
-  "nonWorkingShare": 52.4,
+  "outsideNormalPayloadShare": 52.4,
   "breakdown": [
     {
       "key": "working",
-      "label": "正在工作的载荷",
+      "label": "正常运行的载荷",
       "count": 16801,
       "share": 47.6
     },
@@ -26,15 +27,21 @@
     },
     {
       "key": "failed",
-      "label": "已失效的载荷",
-      "count": 1512,
-      "share": 4.3
+      "label": "非运行载荷",
+      "count": 1496,
+      "share": 4.2
     },
     {
       "key": "partial",
-      "label": "部分运行或待机的载荷",
+      "label": "部分运行或备用载荷",
       "count": 469,
       "share": 1.3
+    },
+    {
+      "key": "extended",
+      "label": "延长任务载荷",
+      "count": 16,
+      "share": 0
     },
     {
       "key": "rocket",
@@ -221,11 +228,11 @@
   },
   "statusCodes": {
     "+": "正常运行",
-    "-": "已失效",
+    "-": "非运行",
     "P": "部分运行",
     "B": "备用",
-    "S": "待机",
-    "X": "已废弃",
+    "S": "待启用备份",
+    "X": "延长任务",
     "D": "已陨落",
     "(空白)": "无状态记录"
   }

@@ -8,14 +8,14 @@
  * 两种视图，按场景选：
  *
  *   口径阶梯（how-many）
- *     累计编目 → 仍在轨 → 可定位 / 无根数，四条嵌套的横条。
+ *     累计编目 → 仍在轨 → 主点云 / 差额，后两条并列。
  *     这一步的正文给的是三个并列的数字，没有一处说明它们谁包含谁；
  *     横条的缩进把包含关系画出来。这一视图不可点。
  *
  *   两个口径并排（其余场景）
  *     同一类对象画两条横条：空心的是编目记下的，实心的是球上画得出来的。
  *     两条长度差得很远，这不是绘图错误，而是本页最核心的一个事实：
- *     编目里有 12,556 个碎片，但只有 2 个还留着公开轨道根数，因此只画得出 2 个。
+ *     编目里有 12,556 个碎片，本作主点云只收录其中 2 个。
  *     读者点「碎片」那一行，球会整体暗下去，只剩两个点亮着。点选的结果
  *     本身就是这个差额的证明。
  *
@@ -33,15 +33,16 @@ import { int, fixed } from '../../core/format';
 const CAT_COLOR = ['#7ad4f5', '#f0a94c', '#c98a9e', '#ff6b35', '#5a6b78'];
 
 /**
- * 编目构成（七个键）→ 点云里的类别号。
- * 失效、部分运行、状态未记录三种都归到「已停止工作的载荷」这一类，
- * 因为点云的类别编码只有五档。三者在编目口径里的分项数字收进「依据」折叠块，
+ * 编目构成（八个键）→ 点云里的类别号。
+ * 非运行、部分运行或备用、延长任务及状态未记录都归到「其他载荷」这一类，
+ * 因为点云的类别编码只有五档。各状态在编目口径里的分项数字收进「依据」折叠块，
  * 不在这台仪器上摊开：仪器上摊开会与点云的类别对不上，反而制造矛盾。
  */
 const BREAKDOWN_TO_CAT: Record<string, number> = {
   working: 0,
   failed: 1,
   partial: 1,
+  extended: 1,
   unrecorded: 1,
   rocket: 2,
   debris: 3,
@@ -56,9 +57,9 @@ const BREAKDOWN_TO_CAT: Record<string, number> = {
  * 它的实心条几乎与空心条一样长，正好与下面几行形成对照。
  */
 const MERGED_ROWS: { cat: number; label: string; keys: string[] }[] = [
-  { cat: 0, label: '工作中的载荷', keys: ['working'] },
+  { cat: 0, label: '正常运行的载荷', keys: ['working'] },
   { cat: 3, label: '碎片', keys: ['debris'] },
-  { cat: 1, label: '已停摆的载荷', keys: ['failed', 'partial', 'unrecorded'] },
+  { cat: 1, label: '其他载荷', keys: ['failed', 'partial', 'extended', 'unrecorded'] },
   { cat: 2, label: '火箭残骸', keys: ['rocket'] },
   { cat: 4, label: '未分类', keys: ['unknown'] },
 ];
@@ -128,7 +129,7 @@ export function createCompositionInstrument(): Instrument {
     const f = p.figures;
 
     if (mode === 'caliber') {
-      // 四行嵌套：每一行都是上一行的一部分。长度统一按累计编目归一，
+      // 末两行合计为第二行。长度统一按累计编目归一，
       // 于是「仍在轨只有一半」「可定位又只有在轨的一半」直接看得出来。
       const total = Math.max(1, f.cataloguedAllTime);
       return [
@@ -137,28 +138,28 @@ export function createCompositionInstrument(): Instrument {
           value: f.cataloguedAllTime,
           scale: 1,
           depth: 0,
-          note: '1957 年至今编入目录的全部目标，含已再入',
+          note: '1957 年至快照日编入目录的全部目标，含已再入',
         },
         {
-          label: '其中仍在轨',
+          label: '尚无再入记录',
           value: f.cataloguedInOrbit,
           scale: f.cataloguedInOrbit / total,
           depth: 1,
           note: `占累计编目 ${fixed((f.cataloguedInOrbit / total) * 100)}%`,
         },
         {
-          label: '其中可定位',
+          label: '主点云收录',
           value: f.located,
           scale: f.located / total,
           depth: 2,
           note: `占仍在轨 ${fixed((f.located / f.cataloguedInOrbit) * 100)}%`,
         },
         {
-          label: '编目在轨但无公开根数',
+          label: '两种口径的数量差',
           value: f.notLocatable,
           scale: f.notLocatable / total,
           depth: 2,
-          note: '编目里有记录，没有可算位置的根数',
+          note: '在轨总数减去主点云对象数',
         },
       ];
     }
@@ -167,7 +168,7 @@ export function createCompositionInstrument(): Instrument {
     const catalogued = cataloguedByCat(p);
     const located = new Map(f.locatedByCategory.map((r) => [r.key, r.count]));
     // 基准取编目口径里最长的那一条。两条横条共用同一把尺子，
-    // 读者才能直接比长度；各用各的最大值会让 2 个碎片和 15,448 个载荷
+    // 读者才能直接比长度；各用各的最大值会让 2 个碎片和 15,459 个载荷
     // 看起来一样长，那张图就没有信息了。
     const base = Math.max(1, ...MERGED_ROWS.map((m) => catalogued.get(m.cat) ?? 0));
 
@@ -205,7 +206,7 @@ export function createCompositionInstrument(): Instrument {
     rowsHost.dataset.mode = mode;
 
     for (const r of rows) {
-      const clickable = r.category !== undefined;
+      const clickable = r.category !== undefined && r.value > 0;
       const row = el(clickable ? 'button' : 'div', 'comp-row');
       if (clickable) {
         (row as HTMLButtonElement).type = 'button';
@@ -239,7 +240,7 @@ export function createCompositionInstrument(): Instrument {
         track.append(ghost);
       }
       const fill = el('span', 'comp-fill');
-      fill.style.width = `${Math.max(0.6, r.scale * 100).toFixed(2)}%`;
+      fill.style.width = `${r.value > 0 ? Math.max(0.6, r.scale * 100).toFixed(2) : 0}%`;
       if (r.color) fill.style.background = r.color;
       track.append(fill);
       row.append(track);
@@ -316,14 +317,14 @@ export function createCompositionInstrument(): Instrument {
     // 否则会以为是渲染出错了。
     readHost.textContent =
       n > 0 && n <= 20
-        ? `球上属于「${label}」的只有 ${n} 个${ghost ? `（编目 ${ghost} 个）` : ''}。编目里有记录，根数已经没人维护`
+        ? `球上属于「${label}」的只有 ${n} 个${ghost ? `（编目 ${ghost} 个）` : ''}。两套数据覆盖范围不同`
         : `已锁定「${label}」${ghost ? `，球上 ${n} 个 / 编目 ${ghost} 个` : ''}。再点一次取消`;
   }
 
   /** 未锁定任何一类时的默认读数。 */
   function defaultRead(): string {
     return rowsHost.dataset.mode === 'caliber'
-      ? '四行是包含关系：下面每一行都属于上面那一行'
+      ? '主点云与数量差相加，等于未再入编目总数'
       : '空心是编目记下的，实心是球上画得出来的。点一类只看它';
   }
 

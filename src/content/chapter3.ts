@@ -8,7 +8,7 @@
  * 三个口径必须分清，写错任何一个都会被评审追问：
  *   3531  编目里属于这一事件的全部碎片（含已再入）
  *   2311  其中仍在轨的
- *   1979  其中仍有公开轨道根数、因而能被逐一定位的
+ *   1978  其中被本次事件根数样本收录的碎片
  * 高度分布图用第三个口径；第五章的清除率用第一个。
  * 两者不能互相加减，这一条收进「依据」折叠块。
  */
@@ -28,9 +28,9 @@ export const CHAPTER_THREE_STEPS: StepCopy[] = [
       if (!g) return '';
       return `
       <div class="chapter-mark"><b>第三节</b><span>2007 年 1 月 11 日</span></div>
-      <h2>一次试验，两千片碎片</h2>
+      <h2>一次试验留下的碎片</h2>
       <p class="lead">
-        一枚动能拦截器在 865 公里高处击中了已经失效的气象卫星风云一号C。
+        气象卫星风云一号 C 在约 865 公里高度解体。快照里还能找到多少碎片？
       </p>
       <div class="readouts">
         <div class="readout" style="--frac:${(g.count / Math.max(1, familyTotal(f, 'fengyun1c'))).toFixed(3)}">
@@ -41,15 +41,15 @@ export const CHAPTER_THREE_STEPS: StepCopy[] = [
           <span class="readout-k">编目中属于该事件的碎片</span>
           <span class="readout-v">${int(familyTotal(f, 'fengyun1c'))}<small>个</small></span>
           <div class="readout-note">
-            其中 ${int(familyTotal(f, 'fengyun1c') - g.count)} 个已再入或已失去跟踪
+            其中 ${int(familyTotal(f, 'fengyun1c') - g.count)} 个未收录在本次可定位样本中
           </div>
         </div>
       </div>
-      <p class="try">右栏的群选择器可以点：只看这一个群，或切到别的群。</p>
+      <p class="try">点群选择器，只看这一个群，或切到别的群。</p>
       ${fold(`
         <p>
-          左侧为 GP 轨道根数集合（可定位），右侧为 SATCAT 编目记录
-          （含已再入与已失去跟踪）。两者交集是左侧这一部分，因此右侧数值更大。
+          第一项为 GP 轨道根数集合（可定位），第二项为 SATCAT 编目记录
+          （含已再入碎片）。两份数据都排除了母体。
           编目记录中已再入的有 ${int(familyDecayed(f, 'fengyun1c'))} 个。
         </p>`)}
     `;
@@ -79,20 +79,17 @@ export const CHAPTER_THREE_STEPS: StepCopy[] = [
         .join('');
 
       return `
-      <h2>碎片没有留在撞击高度</h2>
+      <h2>碎片的近地点分布有多宽</h2>
       <p class="lead">
-        近地点中位数 ${fixed(g.perigeeMedianKm)} 公里，比撞击的 865 公里低了整整一百公里。
+        近地点中位数 ${fixed(g.perigeeMedianKm)} 公里，数量最多的两档集中在 750 至 850 公里。
       </p>
       <div class="bands">${rows}</div>
-      <div class="finding">
-        <p>能量把碎片撒成了一个很宽的壳，大气只对最低的那部分起作用。</p>
-      </div>
-      <p class="try">指针移到某一档上，球上只留这一段高度；点一下锁定。</p>
+      <p class="try">点选高度区间（公里）筛选碎片，再点取消。</p>
       ${fold(`
         <p>
           高度一律为近地点高度，由轨道半长轴与偏心率反算
-          （a(1−e) − R⊕，R⊕ = 6378.137 km）。近地点决定大气阻力能否清除该目标：
-          它足够低，每转一圈都会减速，轨道才会持续衰减。
+          （a(1−e) − R⊕，R⊕ = 6378.137 km）。近地点较低的物体会经过更稠密的大气。
+          轨道衰减还受太阳活动和物体面积质量比等因素影响。
           分箱宽度 50 公里，仅显示有碎片的区间。
           近地点范围 ${fixed(g.perigeeMinKm)} 至 ${fixed(g.perigeeMaxKm)} 公里。
         </p>`)}
@@ -108,7 +105,7 @@ export const CHAPTER_THREE_STEPS: StepCopy[] = [
       const g = f.debris.find((d) => d.key === 'fengyun1c');
       if (!g) return '';
       return `
-      <h2>750 公里以上，大气失效</h2>
+      <h2>高处的碎片更难再入</h2>
       <p class="lead">
         其中 ${int(g.above800km)} 个的近地点在 800 公里以上，占
         ${fixed((g.above800km / g.count) * 100)}%。它们可能比人的寿命还长。
@@ -118,7 +115,7 @@ export const CHAPTER_THREE_STEPS: StepCopy[] = [
           <span class="readout-k">近地点中位数</span>
           <span class="readout-v">${fixed(g.perigeeMedianKm)}<small>km</small></span>
           <div class="readout-note">
-            落在 750 至 800 公里之间，正好在大气清除能力的边缘之外
+            落在 750 至 800 公里之间。大气阻力随高度变化，没有明确的分界线。
           </div>
         </div>
         <div class="readout">
@@ -134,8 +131,8 @@ export const CHAPTER_THREE_STEPS: StepCopy[] = [
         <p>
           本页不对大气密度做数值建模，也不画密度曲线：那需要引入标准大气模型
           及其太阳活动参数，超出本作的数据范围。这里只给出可核验的机制：
-          大气密度随高度单调衰减，因此阻力造成的轨道衰减时标随高度剧烈增长。
-          下一节用编目数据自身把这件事量化出来，不再依赖任何模型。
+          高处的大气通常更稀薄。同等条件下，轨道因阻力而衰减得更慢。
+          第五节会对比不同近地点区间的编目记录。
         </p>`)}
       ${nextCue('2009 年 2 月 10 日')}
     `;

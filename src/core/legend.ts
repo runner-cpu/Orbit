@@ -12,7 +12,7 @@
  * 为什么回显条只在有筛选时出现：
  *   没有筛选时它没有任何信息量，却会和正文抢左上角；有筛选时读者又必须知道
  *   「画面为什么变少了」。所以它默认不存在，一旦用户点了仪器或图例行才浮出来，
- *   并且停在视口底部中央，不压标题与首段。
+ *   宽屏居中，窄屏就地替代页脚的章节快捷键。
  */
 
 import type { Figures } from '../content/figures';
@@ -31,7 +31,7 @@ export interface LegendPayload {
   group: number | null;
   band: { lo: number; hi: number | null } | null;
   bin: { lo: number; hi: number } | null;
-  horizonYears: number;
+  horizonYears: number | null;
 }
 
 export interface LegendHost {
@@ -43,7 +43,7 @@ export interface LegendHost {
   visibleRect(): { left: number; top: number; right: number; bottom: number } | null;
 }
 
-const CAT_LABEL = ['工作中的载荷', '已停摆的载荷', '火箭残骸', '碎片', '未分类'];
+const CAT_LABEL = ['正常运行的载荷', '其他载荷', '火箭残骸', '碎片', '未分类'];
 
 export function createLegend(host: HTMLElement, emit: (i: InstrumentIntent) => void): LegendHost {
   const root = el('div', 'filterbar');
@@ -56,6 +56,7 @@ export function createLegend(host: HTMLElement, emit: (i: InstrumentIntent) => v
   const clearAll = el('button', 'filterbar-clear mono', '清除');
   clearAll.type = 'button';
   clearAll.title = '清除全部筛选，回到当前章节的默认画面';
+  clearAll.setAttribute('aria-label', '清除全部筛选');
   clearAll.addEventListener('click', () => emit({ kind: 'reset' }));
   root.append(el('span', 'filterbar-title mono', '当前筛选'), chipsHost, clearAll);
   host.append(root);
@@ -65,10 +66,10 @@ export function createLegend(host: HTMLElement, emit: (i: InstrumentIntent) => v
 
   function build(p: LegendPayload): { text: string; clear?: () => void }[] {
     const chips: { text: string; clear?: () => void }[] = [];
-    if (p.yearMax !== null) chips.push({ text: `时间 ≤ ${p.yearMax}` });
+    if (p.yearMax !== null) chips.push({ text: `时间 ≤ ${p.yearMax}`, clear: () => emit({ kind: 'reset' }) });
     if (p.category !== null) {
       chips.push({
-        text: `只看 ${CAT_LABEL[p.category] ?? '类别'}`,
+        text: `突出显示 ${CAT_LABEL[p.category] ?? '类别'}`,
         clear: () => emit({ kind: 'reset' }),
       });
     }
@@ -88,14 +89,14 @@ export function createLegend(host: HTMLElement, emit: (i: InstrumentIntent) => v
     }
     if (p.bin) {
       chips.push({
-        text: `近地点 ${p.bin.lo}–${p.bin.hi} km`,
+        text: p.bin.hi >= 100000 ? `近地点 ≥ ${p.bin.lo} km` : `近地点 ${p.bin.lo}–${p.bin.hi} km`,
         clear: () => emit({ kind: 'reset' }),
       });
     }
-    if (p.horizonYears > 0) {
+    if (p.horizonYears !== null) {
       chips.push({
         text: `推到第 ${p.horizonYears} 年`,
-        clear: () => emit({ kind: 'horizon', years: 0 }),
+        clear: () => emit({ kind: 'reset' }),
       });
     }
     return chips;
@@ -107,7 +108,7 @@ export function createLegend(host: HTMLElement, emit: (i: InstrumentIntent) => v
       const key = `${muted}|${chips.map((c) => c.text).join('|')}`;
       if (key === lastKey) return;
       lastKey = key;
-      root.hidden = muted || chips.length === 0;
+      host.hidden = root.hidden = muted || chips.length === 0;
       chipsHost.replaceChildren();
       for (const c of chips) {
         const chip = el('span', 'filterbar-chip');
@@ -124,7 +125,7 @@ export function createLegend(host: HTMLElement, emit: (i: InstrumentIntent) => v
     },
     setMuted(v) {
       muted = v;
-      if (v) root.hidden = true;
+      if (v) host.hidden = root.hidden = true;
       lastKey = '';
     },
     setMode() {

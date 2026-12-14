@@ -94,22 +94,17 @@ export interface SceneState {
 const TABLE: Record<string, SceneState> = {
   // ---------- 第一章 ----------
   establish: {
-    pose: { azimuth: 0.62, elevation: 0.34, distance: 5.2, screenShift: 0.28 },
-    // 开场就把类别色带上来：右栏那台仪器每一行前面有一个色点，
-    // 球上如果还是单色，色点就指不到任何东西，点选也只剩明暗变化。
-    // 0.85 而不是 1：留一点主色调，画面不至于被读成一张分类图。
-    categoryMix: 0.85,
+    pose: { azimuth: -1.88, elevation: 0.38, distance: 4.78, screenShift: 0.32 },
+    categoryMix: 0.9,
     dim: 0,
     emphasize: null,
     referenceLayers: true,
-    spin: 0.028,
-    opacity: 0.95,
+    spin: 0.006,
+    opacity: 0.82,
     catalogVisible: true,
     yearMax: null,
     debrisVisible: false,
-    // 开场就给一台能点选的仪器：正文里那个「一万六千」是哪个口径，
-    // 读者可以自己点出来，不必等到第一节。
-    instrument: 'category',
+    instrument: null,
   },
 
   wide: {
@@ -305,7 +300,7 @@ const TABLE: Record<string, SceneState> = {
   },
 
   'fy-band': {
-    // 只留 750-850 km 这一层。其余碎片被筛掉后，双峰的位置直接可见。
+    // 先显示风云一号 C 全群，读者可以自行点选 750–850 km 的两档。
     pose: { azimuth: 1.5, elevation: 0.14, distance: 2.5, screenShift: 0.3 },
     categoryMix: 0,
     dim: 0,
@@ -364,7 +359,7 @@ const TABLE: Record<string, SceneState> = {
   },
 
   'impact-plane': {
-    // 沿交线方向看：两个轨道面几乎正交，在这个角度下交叉成 X
+    // 同节点的两个参考环仅用于比较倾角，不重建碰撞时的轨道面。
     pose: { azimuth: 0.15, elevation: 0.05, distance: 2.7, screenShift: 0.3 },
     categoryMix: 0,
     dim: 0,
@@ -415,7 +410,7 @@ const TABLE: Record<string, SceneState> = {
     yearMax: null,
     debrisVisible: true,
     debrisOpacity: 1,
-    debrisGroups: null,
+    debrisGroups: { lo: GROUP.FENGYUN1C - 0.5, hi: GROUP.FENGYUN1C + 0.5 },
     horizon: 0,
     instrument: 'decay',
   },
@@ -434,7 +429,7 @@ const TABLE: Record<string, SceneState> = {
     yearMax: null,
     debrisVisible: true,
     debrisOpacity: 1,
-    debrisGroups: null,
+    debrisGroups: { lo: GROUP.FENGYUN1C - 0.5, hi: GROUP.FENGYUN1C + 0.5 },
     horizon: 0,
     instrument: 'decay',
   },
@@ -476,6 +471,9 @@ export interface ChapterScenes {
   readonly yearMax: number | null;
   /** 当前时间推进量（0-1），第五章的读数用它 */
   readonly horizon: number;
+  /** 筛选条只回显主动选择，不含叙事的自动推进。 */
+  readonly selectedYear: number | null;
+  readonly selectedHorizon: number | null;
   /** 当前场景预设的碎片群筛选，第三、四章的仪器回读它 */
   readonly debrisGroups: { lo: number; hi: number } | null;
   /** 用户锁定的对象类别（null = 跟随场景），第一章的仪器回读它 */
@@ -717,7 +715,8 @@ export function createChapterScenes(
       // 用户在第四章转过转盘时，方位角以用户的为准
       azimuth: override.azimuth ?? next.pose.azimuth,
       distance: next.pose.distance * push,
-      screenShift: (next.pose.screenShift ?? 0) * shiftFactor(),
+      screenShift: (next.pose.screenShift ?? 0) * (scene === 'establish' ? 1 : shiftFactor()),
+      cover: scene === 'establish',
     });
     rig.setSpin(next.spin);
 
@@ -824,6 +823,12 @@ export function createChapterScenes(
     },
     get horizon() {
       return debris.horizon;
+    },
+    get selectedYear() {
+      return override.year;
+    },
+    get selectedHorizon() {
+      return override.years;
     },
     get debrisGroups() {
       return stateFor(currentSceneId).debrisGroups ?? null;

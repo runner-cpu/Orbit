@@ -57,17 +57,13 @@ export const CHAPTER_ONE_STEPS: StepCopy[] = [
     nav: '开场',
     scene: 'establish',
     pinRatio: 1,
-    render: () => `
-      <p class="kicker">近地轨道 / 编目数据</p>
+    render: (f) => `
       <h1>轨道之上</h1>
-      <p class="lead">
-        头顶四百公里，一万六千个物体以每秒 7.6 公里掠过。北京到上海，两分半。
-      </p>
-      <p>画面里每个点都是真实物体，位置由公开轨道根数解算。</p>
-      <div class="hint">
-        <span><kbd>拖动</kbd> 旋转视角</span>
-        <span><kbd>双击</kbd> 复位</span>
-        <span><kbd>点选</kbd> 看它是谁</span>
+      <p class="cover-subtitle">一片正在增厚的碎片带</p>
+      <p class="lead">公开编目中，<strong class="mono">${int(f.earthOrbit)}</strong> 个目标绕地球运行。<br>从一颗卫星出发，看看碎片如何在太空中积聚。</p>
+      <div class="cover-actions">
+        <button id="read-start">开始阅读<i data-icon="arrow-right"></i></button>
+        <button id="station-open"><i data-icon="cube"></i>查看空间站</button>
       </div>
     `,
   },
@@ -78,9 +74,9 @@ export const CHAPTER_ONE_STEPS: StepCopy[] = [
     pinRatio: 1,
     render: (f) => `
       <div class="chapter-mark"><b>第一节</b><span>现在头顶上有多少东西</span></div>
-      <h2>编过的，一半已经掉下来</h2>
+      <h2>约一半尚无再入记录</h2>
       <p class="lead">
-        人类一共往天上编过 ${int(f.cataloguedAllTime)} 个目标。今天还在的，${int(f.cataloguedInOrbit)} 个。
+        累计编目 ${int(f.cataloguedAllTime)} 个目标，其中 ${int(f.cataloguedInOrbit)} 个尚无再入记录。
       </p>
       <div class="readouts">
         <div class="readout" style="--frac:1">
@@ -88,20 +84,20 @@ export const CHAPTER_ONE_STEPS: StepCopy[] = [
           <span class="readout-v">${int(f.cataloguedAllTime)}<small>个</small></span>
         </div>
         <div class="readout" style="--frac:${(f.cataloguedInOrbit / f.cataloguedAllTime).toFixed(3)}">
-          <span class="readout-k">当前仍在轨</span>
+          <span class="readout-k">尚无再入记录</span>
           <span class="readout-v">${int(f.cataloguedInOrbit)}<small>个</small></span>
         </div>
         <div class="readout" style="--frac:${(f.workingPayloads / f.cataloguedAllTime).toFixed(3)}">
-          <span class="readout-k">其中正在工作的载荷</span>
+          <span class="readout-k">其中正常运行的载荷</span>
           <span class="readout-v">${int(f.workingPayloads)}<small>个</small></span>
         </div>
       </div>
-      <p class="try">右栏那台尺子把这三行画成嵌套的横条：谁包含谁，看长度。</p>
+      <p class="try">展开构成尺，比较累计编目与在轨对象的数量。</p>
       ${fold(`
         <p>
-          两个数字来自不同的数据集。轨道编目总数取自 SATCAT（CelesTrak 卫星编目），
-          含已再入目标；「正在工作」的判据是编目状态码为「正常运行」。
-          本节其余所有读数均由 GP 轨道根数推导得出。
+          这三项取自 SATCAT（CelesTrak 卫星编目）。历史累计编目
+          含已再入目标。后文简称「在轨」的记录中，有 ${int(f.earthOrbit)} 条为独立绕地目标，其余包括对接及绕其他天体的记录。
+          下一步将对比本作收集的 GP 轨道根数样本。
         </p>`)}
     `,
   },
@@ -111,9 +107,9 @@ export const CHAPTER_ONE_STEPS: StepCopy[] = [
     scene: 'locatable',
     pinRatio: 1,
     render: (f) => `
-      <h2>有一半，只剩名字</h2>
+      <h2>有多少物体没画出来</h2>
       <p class="lead">
-        球上这 ${int(f.located)} 个是能算出位置的。另外 ${int(f.notLocatable)} 个，编目里只有一行记录。
+        主点云包含 ${int(f.located)} 个对象，比在轨编目少 ${int(f.notLocatable)} 个。
       </p>
       <div class="readouts">
         <div class="readout" style="--frac:${(f.located / f.cataloguedInOrbit).toFixed(3)}">
@@ -124,17 +120,16 @@ export const CHAPTER_ONE_STEPS: StepCopy[] = [
           </div>
         </div>
         <div class="readout is-warn-line" style="--frac:${(f.notLocatable / f.cataloguedInOrbit).toFixed(3)}">
-          <span class="readout-k">编目在轨但无公开根数</span>
+          <span class="readout-k">两种口径的数量差</span>
           <span class="readout-v is-warn">${int(f.notLocatable)}<small>个</small></span>
         </div>
       </div>
-      <p class="try">点右栏「碎片」那一行，球上只剩两个点。这一半正是它们。</p>
+      <p class="try">点构成尺中的「碎片」，对比主点云与在轨编目的数量。</p>
       ${fold(`
         <p>
-          可定位数取自本作解算的 GP 编目集合；无公开根数者由 SATCAT 在轨总数与本集合求差得出，
+          主点云采用本作收集的 GP 根数集，与 SATCAT 在轨总数求差，
           即 ${int(f.cataloguedInOrbit)} − ${int(f.located)} = ${int(f.notLocatable)}。
-          这一半绝大多数是碎片与火箭残骸：它们没有在工作的发射方，也就没有人更新根数。
-          因此这一页画出的景象是偏乐观的。
+          这里的差额只说明两个数据集的覆盖范围不同。第三至五章还会单独展示事件碎片群。
         </p>`)}
     `,
   },
@@ -161,7 +156,7 @@ export const CHAPTER_ONE_STEPS: StepCopy[] = [
       return `
       <h2>挤在同一层</h2>
       <p class="lead">
-        九成半在两千公里以下。绝大多数卡在 400 到 600 公里这一薄层里。
+        主点云中，约 ${fixed(f.leo.share)}% 的近地点低于 2,000 公里。数量最多的一层在 400 到 600 公里。
       </p>
       <div class="bands">${rows}</div>
       <div class="finding">
@@ -171,36 +166,28 @@ export const CHAPTER_ONE_STEPS: StepCopy[] = [
       ${fold(`
         <p>
           高度为近地点高度，由 GP 轨道根数的平均运动与偏心率反算
-          （a(1−e) − R⊕，R⊕ = 6378.137 km）。分层边界取 600 km 与 800 km：
-          这两处对应大气阻力清除能力的转折，后续章节会用到。
-          该层同时容纳了 ${fixed(f.recentShare)}% 于 2020 年以后发射的对象。
+          （a(1−e) − R⊕，R⊕ = 6378.137 km）。分层边界为统计方便选取。整个主点云中，${fixed(f.recentShare)}% 的对象在 2020 年或之后发射。
         </p>`)}
     `;
     },
   },
   {
     id: 'working-share',
-    nav: '多少还在工作',
+    nav: '载荷运行状态',
     scene: 'status',
     pinRatio: 1,
     render: (f) => {
-      // 图例的每一行都能点：点哪一类，球上就只剩哪一类亮着。
-      // 类别号与点云编码对应，文案层不需要知道着色器怎么用它。
-      const CAT_OF: Record<string, number> = {
-        working: 0,
-        failed: 1,
-        partial: 1,
-        unrecorded: 1,
-        rocket: 2,
-        debris: 3,
-        unknown: 4,
-      };
-      const PICKABLE = new Set(['working', 'failed', 'rocket', 'debris']);
-      const rows = f.breakdown
+      // 五行与点云的五种颜色一一对应，未细分编码的状态只在依据里给出。
+      const otherKeys = ['failed', 'partial', 'extended', 'unrecorded'];
+      const other = f.breakdown.filter(r => otherKeys.includes(r.key));
+      const categories: Record<string, number> = { working: 0, other: 1, rocket: 2, debris: 3, unknown: 4 };
+      const otherRow = { key: 'other', label: '其他载荷', count: other.reduce((n,r) => n + r.count, 0) };
+      const rows = [...f.breakdown.filter(r => !otherKeys.includes(r.key)), otherRow]
+        .sort((a,b) => b.count - a.count)
         .filter((r) => r.count > 0)
         .map((r) => {
-          const cat = CAT_OF[r.key];
-          const on = cat !== undefined && PICKABLE.has(r.key);
+          const cat = categories[r.key];
+          const on = f.locatedByCategory.some(c => c.key === cat && c.count > 0);
           return `
         <div class="legend-row${on ? ' is-control' : ''}"${
           on ? ` data-globe="category:${cat}" tabindex="0"` : ''
@@ -213,18 +200,17 @@ export const CHAPTER_ONE_STEPS: StepCopy[] = [
         .join('');
 
       return `
-      <h2>多数已经停摆</h2>
+      <h2>正常运行的载荷占多少</h2>
       <p class="lead">
-        还在工作的载荷 ${int(f.workingPayloads)} 个，不到在轨总数的一半。
+        标记为正常运行的载荷有 ${int(f.workingPayloads)} 个，占未再入编目的 ${fixed(100 * f.workingPayloads / f.cataloguedInOrbit)}%。
       </p>
       <div class="legend">${rows}</div>
-      <p class="try">点任意一类，球上只留这一类；再点一次取消。</p>
+      <p class="try">点选有对应样本的类别，提亮主点云中的对象。</p>
       ${fold(`
         <p>
-          分类依据 SATCAT 的对象类型与运行状态码。
-          「部分运行或待机」与「状态未记录」单独列出而不计入失效：
-          这两种情况不能等同于已停止工作，混在一起会夸大结论。
-          它们不会因为没有任务而离轨，只会继续留在原来的轨道上。
+          正常运行只统计 SATCAT 标为「+」的载荷。其他载荷包括
+          ${other.map(r => `${r.label} ${int(r.count)} 个`).join('、')}。延长任务和部分运行的载荷仍可能在工作。
+          是否离轨还取决于大气阻力、原有轨道与后续机动。
         </p>`)}
       ${nextCue('数量不是线性增长的')}
     `;
@@ -237,9 +223,7 @@ function swatchClass(key: string): string {
   switch (key) {
     case 'working':
       return 'swatch-working';
-    case 'failed':
-    case 'partial':
-    case 'unrecorded':
+    case 'other':
       return 'swatch-dead';
     case 'rocket':
       return 'swatch-rocket';

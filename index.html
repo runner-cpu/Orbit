@@ -8,22 +8,18 @@
     <title>轨道之上：一片正在增厚的碎片带</title>
     <meta
       name="description"
-      content="用真实轨道编目数据讲述近地轨道的拥挤程度。数据来源 CelesTrak，历元 2026-10-13。"
+      content="在三维地球上查找天宫、哈勃与事件碎片，观察航天器结构和轨道，探索五章交互科普。CelesTrak 数据快照，2026-10-13 UTC。"
     />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
   </head>
   <body>
     <!-- 三维场景层：固定铺满视口，作为整页的背景与主视觉 -->
-    <div class="scene-layer" aria-hidden="true">
+    <div class="scene-layer">
       <canvas id="scene"></canvas>
       <div class="scene-vignette"></div>
     </div>
 
-    <!--
-      载入遮罩：三维场景与 16,000 个点云尚未就绪时盖住画面。
-      数据全部是本地静态文件，正常情况下不到一秒就会撤掉；
-      没有它会出现一次从空场景到满屏点云的闪烁。
-    -->
+    <!-- 首帧就绪后撤下遮罩，加载失败时在这里给出恢复提示。 -->
     <div class="boot-veil" id="boot-veil">
       <div class="veil-mark" aria-hidden="true"></div>
       <p id="boot-status">正在载入轨道编目</p>
@@ -41,42 +37,54 @@
           <circle cx="27" cy="11.7" r="1.6" fill="#ff6b35" />
         </svg>
         <span class="title-cn">轨道之上</span>
-        <span class="title-sub">一片正在增厚的碎片带</span>
+
       </div>
-      <div class="hud-cell hud-provenance">
-        <span class="field">
-          <span class="field-key">数据来源</span>
-          <span class="field-val">CelesTrak</span>
-        </span>
-        <span class="field">
-          <span class="field-key">数据历元</span>
-          <span class="field-val mono" id="epoch-value">2026-10-13</span>
-        </span>
-      </div>
-      <!-- 模式导航：放在页眉中间的空白处。
-           叙事是默认阅读方式；自由探索把页面锁成一屏、由读者自己筛；
-           讲解是答辩用的自动巡游。三者互斥，当前模式在这里回显。 -->
       <nav class="mode-nav" id="mode-nav" aria-label="视图模式">
-        <button class="mode-btn mono" type="button" data-mode="story" aria-pressed="true">叙事</button>
-        <button class="mode-btn mono" type="button" data-mode="explore" aria-pressed="false">自由探索</button>
-        <button class="mode-btn mono" type="button" data-mode="tour" aria-pressed="false">讲解</button>
+        <button class="mode-btn" type="button" data-mode="story" aria-pressed="true"><i data-icon="book-open"></i>叙事</button>
+        <button class="mode-btn" type="button" data-mode="explore" aria-pressed="false"><i data-icon="planet"></i>自由探索</button>
+        <button class="mode-btn" type="button" data-mode="tour" aria-pressed="false"><i data-icon="play"></i>讲解</button>
       </nav>
-      <div class="hud-cell hud-view">
-        <span class="field">
-          <span class="field-key">视距</span>
-          <span class="field-val mono" id="readout-distance">-</span>
-        </span>
-        <!-- 窄屏时挤不下，用 CSS 隐藏；只在第二章的时间切片里出现 -->
-        <span class="field field-year" id="field-year" hidden>
-          <span class="field-key">时间切片</span>
-          <span class="field-val mono"><span id="readout-year">-</span><small>年末</small></span>
-        </span>
-        <span class="field">
-          <span class="field-key">帧率</span>
-          <span class="field-val mono" id="readout-fps">-</span>
-        </span>
+      <div class="header-actions">
+        <button id="search-open" aria-label="搜索对象" title="搜索对象 (/)" aria-haspopup="dialog"><i data-icon="magnifying-glass"></i><span>搜索对象</span><kbd>/</kbd></button>
+        <button id="layers-toggle" class="tool-btn" aria-label="图层和显示设置" aria-controls="layers" aria-expanded="false" title="图层和显示设置"><i data-icon="stack"></i></button>
+        <button id="full-screen" class="tool-btn" aria-label="全屏" title="全屏"><i data-icon="arrows-out"></i></button>
       </div>
+      <aside id="layers" hidden aria-label="图层设置">
+        <h2>显示图层</h2>
+        <label><input type="checkbox" name="relief" checked>地表与夜光</label>
+        <label><input type="checkbox" name="clouds" checked>云层</label>
+        <label><input type="checkbox" name="grid">经纬网与海岸线</label>
+        <label><input type="checkbox" name="stars" checked>背景星空</label>
+        <label><input type="checkbox" name="paths" checked>示例轨道与标记</label>
+        <p>地表、云层与夜光来自 NASA 的不同时期合成图。光照为示意，点的尺寸已放大。</p>
+        <dl class="pick-rows">
+          <dt>地心视距 (km)</dt><dd id="readout-distance">-</dd>
+          <dt>帧率 (FPS)</dt><dd id="readout-fps">-</dd>
+          <dt>数据包对象总数</dt><dd id="readout-points">-</dd>
+          <dt>渲染像素比</dt><dd id="readout-quality">-</dd>
+        </dl>
+        <button id="methods-open">数据与方法<i data-icon="arrow-right"></i></button>
+      </aside>
     </header>
+    <div id="camera-tools" role="group" aria-label="视角控制">
+      <button class="tool-btn" id="zoom-in" aria-label="放大" title="放大 (+)"><i data-icon="plus"></i></button>
+      <button class="tool-btn" id="zoom-out" aria-label="缩小" title="缩小 (-)"><i data-icon="minus"></i></button>
+      <button class="tool-btn" id="recenter" aria-label="复位视角" title="复位视角 (0)"><i data-icon="crosshair"></i></button>
+      <button class="tool-btn" id="spin-toggle" aria-label="暂停自转" title="暂停自转"><i data-icon="pause"></i></button>
+    </div>
+    <div class="scene-notes">
+      <span><i data-icon="hand-grabbing"></i>拖动旋转</span><span><i data-icon="cursor-click"></i>点选查看</span>
+    </div>
+    <div id="fly-labels"></div>
+    <dialog id="catalog-search" aria-labelledby="search-title">
+      <header><h2 id="search-title">搜索轨道对象</h2><button class="tool-btn" id="search-close" aria-label="关闭搜索"><i data-icon="x"></i></button></header>
+      <label for="search-input">名称、NORAD 编目号或定位码</label>
+      <input id="search-input" type="search" placeholder="试试天宫、ISS、哈勃或 25544" autocomplete="off" autofocus>
+      <p id="search-status" role="status"></p><div id="search-results"></div>
+      <p class="search-note">从全部对象中查找。定位后进入自由探索，若目标被隐藏，将重置筛选。</p>
+    </dialog>
+    <p id="view-message" role="status" hidden></p>
+
 
     <!--
       叙事栏：章节步骤在运行时按数据生成后插入 #story。
@@ -111,14 +119,6 @@
     <main id="story"></main>
 
     <!--
-      常驻图例与筛选回显。
-      颜色是本页唯一的编码通道（类别、碎片群、时间切片），没有图例时
-      读者只能靠猜。图例本身可点：点一行就只看那一类，同一块区域先给
-      编码说明、再给验证入口。筛选项会在这里回显，并给一键清除。
-    -->
-    <div class="legend-layer" id="legend-layer"></div>
-
-    <!--
       点选标记：读者点中某个点后，在球上留一个回环，镜头转动时它跟着那个点走。
       没有它时读数卡一关，读者就再也找不到刚才看的是哪一个。
     -->
@@ -135,14 +135,42 @@
 
     <!--
       对象读数卡：点三维场景里任意一个点后弹出，显示该对象的类别、
-      高度、倾角与发射年。位置由 main.ts 按点击坐标写入。
+      高度、倾角与发射年。放大的模型为结构示意，可用键盘或指针旋转。
     -->
-    <div class="pick-card" id="pick-card" hidden>
-      <button class="pick-close" id="pick-close" type="button" aria-label="关闭读数卡">×</button>
-      <p class="pick-kicker mono" id="pick-kind">-</p>
-      <p class="pick-name" id="pick-name">-</p>
-      <dl class="pick-rows" id="pick-rows"></dl>
-    </div>
+    <dialog id="model-dialog" aria-labelledby="pick-name"></dialog>
+    <aside class="pick-card" id="pick-card" hidden aria-labelledby="pick-name">
+      <button id="model-share" class="tool-btn" aria-label="复制模型链接" title="复制模型链接"><i data-icon="link"></i></button>
+      <button class="pick-close tool-btn" id="pick-close" type="button" aria-label="关闭读数卡"><i data-icon="x"></i></button>
+      <p class="pick-kicker mono" id="pick-kind"></p>
+      <h2 class="pick-name" id="pick-name"></h2>
+      <div id="pick-details" aria-label="结构模型与轨道参数" role="region" tabindex="0">
+        <figure id="model-figure">
+          <button id="model-expand" class="tool-btn" aria-label="放大模型" title="放大模型"><i data-icon="arrows-out"></i></button>
+          <canvas id="object-model" tabindex="0"></canvas>
+          <div id="model-labels" aria-hidden="true" hidden><span>主镜</span><span>次镜</span></div>
+          <div id="model-controls">
+            <button id="model-isolate" type="button" aria-pressed="false" hidden>只看部件</button>
+            <button id="model-minus" class="tool-btn" aria-label="缩小结构"><i data-icon="minus"></i></button>
+            <button id="model-reset" class="tool-btn" aria-label="复位模型"><i data-icon="crosshair"></i></button>
+            <button id="model-plus" class="tool-btn" aria-label="放大结构"><i data-icon="plus"></i></button>
+          </div>
+          <figcaption><span id="model-caption"></span><span id="model-magnification" class="mono"></span><span><i data-icon="hand-grabbing"></i>拖动旋转</span></figcaption>
+        </figure>
+        <div id="model-parts" role="group" aria-label="选择要聚焦的结构部件"></div>
+        <p id="model-hint" role="status"></p>
+        <div class="orbit-readings">
+          <dl class="pick-rows" id="pick-rows"></dl>
+          <p id="orbit-description"></p>
+        </div>
+      </div>
+      <div class="pick-actions">
+        <button id="pick-focus"><i data-icon="crosshair"></i>定位</button>
+        <button id="pick-plane" title="从轨道面上方观察完整椭圆" disabled><i data-icon="planet"></i>看轨道</button>
+        <button id="pick-share"><i data-icon="link"></i><span>复制链接</span></button>
+      </div>
+      <span id="model-share-result" role="status"></span>
+      <input id="share-fallback" readonly hidden aria-label="手动复制对象链接">
+    </aside>
 
     <!--
       尾页：数据与方法。
@@ -152,17 +180,18 @@
     <section class="methods" id="methods" aria-label="数据与方法"></section>
 
     <footer class="hud hud-bottom">
-      <div class="hud-cell hud-stages" id="stage-ticks" role="navigation" aria-label="章节进度"></div>
-      <div class="hud-cell hud-counts">
-        <span class="field">
-          <span class="field-key">渲染对象</span>
-          <span class="field-val mono" id="readout-points">-</span>
-        </span>
-        <span class="field">
-          <span class="field-key">像素比</span>
-          <span class="field-val mono" id="readout-quality">-</span>
-        </span>
+      <button id="chapter-open" class="tool-btn" aria-label="章节目录" title="章节目录" aria-expanded="false" aria-controls="stage-ticks"><i data-icon="list-bullets"></i></button>
+      <div class="hud-stages" id="stage-ticks" role="navigation" aria-label="章节目录" hidden></div>
+      <!-- 窄屏筛选期间，回显条占用章节快捷键的位置。 -->
+      <div class="legend-layer" id="legend-layer" hidden></div>
+      <nav id="chapters" aria-label="章节进度"></nav>
+      <div class="chapter-controls">
+        <button class="tool-btn" id="chapter-prev" aria-label="上一步"><i data-icon="caret-left"></i></button>
+        <span class="mono" id="step-number"></span>
+        <button class="tool-btn" id="chapter-next" aria-label="下一步"><i data-icon="caret-right"></i></button>
       </div>
+      <span class="field-year" id="field-year" hidden><span id="readout-year"></span></span>
+      <div class="hud-provenance"><span>CelesTrak</span><span class="mono" id="epoch-value">2026-10-13</span> UTC</div>
     </footer>
 
     <!--

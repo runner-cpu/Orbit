@@ -30,10 +30,14 @@ export function createPerigeeInstrument(): Instrument {
   let root: HTMLElement;
   let titleHost: HTMLElement;
   let barsHost: HTMLElement;
+  let peakHost: HTMLElement;
   let axisHost: HTMLElement;
   let readHost: HTMLElement;
   let emitFn: (i: InstrumentIntent) => void;
   let activeLo: number | null = null;
+  let hoveredLo: number | null = null;
+  const bins = new Map<number, { hi: number; count: number }>();
+  const selectors = new Map<number, HTMLButtonElement[]>();
   /** 已画出的群，换群时重画一次 */
   let paintedKey: string | null = null;
 
@@ -47,14 +51,15 @@ export function createPerigeeInstrument(): Instrument {
     if (!all.length) return;
     paintedKey = key;
 
-    titleHost.textContent = `${g.label} · 近地点分布，每 50 公里一档`;
+    titleHost.textContent = `${g.label} · 近地点分布`;
+    titleHost.append(el('span', 'pg-unit', '（50 km/档）'));
 
     // 每一档都占一个格子，含没有碎片的档。
     //
     // 为什么不能只画有数据的档：那样每根柱子等宽，而下面的刻度是按公里线性
     // 铺开的，两者对不上。读者会把「850 至 1250 之间没有碎片」误读成
     // 「这一段很窄」。留出空格之后，横轴才是一条真的近地点刻度。
-    const step = all.length > 1 ? all[1].lo - all[0].lo : 50;
+    const step = 50; // 数据只列出非空档，不用相邻记录推断档宽。
     const byLo = new Map(all.map((b) => [b.lo, b]));
     const slots: { lo: number; hi: number; count: number }[] = [];
     for (let lo = DRAW_LO; lo < DRAW_HI; lo += step) {
@@ -64,15 +69,19 @@ export function createPerigeeInstrument(): Instrument {
 
     const max = Math.max(1, ...slots.map((b) => b.count));
     // 最高的两档默认显示数量。这一章的全部论点就是「主峰在 750 至 850」，
-    // 而这两根柱子在视觉上几乎等高，不标数字读者读不出 517 与 537 的差别。
+    // 而这两根柱子在视觉上几乎等高，不标数字读者读不出 516 与 537 的差别。
     const peaks = new Set(
       [...slots]
         .sort((a, b) => b.count - a.count)
         .slice(0, 2)
         .map((b) => b.lo)
     );
+    peakHost.replaceChildren();
     barsHost.replaceChildren();
     axisHost.replaceChildren();
+    bins.clear();
+    selectors.clear();
+    hoveredLo = activeLo = null;
 
     for (const b of slots) {
       if (b.count === 0) {
@@ -83,34 +92,35 @@ export function createPerigeeInstrument(): Instrument {
         continue;
       }
 
+      bins.set(b.lo, b);
       const col = el('button', 'pg-col');
-      col.type = 'button';
-      col.dataset.lo = String(b.lo);
-      col.dataset.hi = String(b.hi);
-      col.setAttribute('aria-label', `近地点 ${b.lo} 至 ${b.hi} 公里，${int(b.count)} 个`);
-
+      const buttons = [col];
+      if (peaks.has(b.lo)) {
+        // 同高的相邻柱只有十几像素宽。独立列出区间与计数，也给触屏留出点选空间。
+        const peak = el('button', 'pg-peak');
+        peak.append(el('span', 'mono', `${b.lo}–${b.hi} km`), el('strong', 'mono', int(b.count)));
+        peakHost.append(peak);
+        buttons.push(peak);
+        col.dataset.peak = 'true';
+      }
+      selectors.set(b.lo, buttons);
+      for (const button of buttons) {
+        button.type = 'button';
+        button.dataset.lo = String(b.lo);
+        button.dataset.hi = String(b.hi);
+        button.setAttribute('aria-label', `近地点 ${b.lo} 至 ${b.hi} 公里，${int(b.count)} 个`);
+        button.setAttribute('aria-pressed', 'false');
+        button.addEventListener('click', () => choose(activeLo === b.lo ? null : b.lo));
+        button.addEventListener('pointerenter', e => {
+          if (e.pointerType !== 'touch') preview(b.lo);
+        });
+        button.addEventListener('pointerleave', () => preview(null));
+        button.addEventListener('focus', () => preview(b.lo));
+        button.addEventListener('blur', () => preview(null));
+      }
       const fill = el('span', 'pg-fill');
       fill.style.height = `${Math.max(1.5, (b.count / max) * 100)}%`;
       col.append(fill);
-
-      const cap = el('span', 'pg-cap mono', int(b.count));
-      if (peaks.has(b.lo)) cap.dataset.peak = 'true';
-      col.append(cap);
-
-      col.addEventListener('click', () => {
-        if (activeLo === b.lo) {
-          activeLo = null;
-          emitFn({ kind: 'reset' });
-        } else {
-          activeLo = b.lo;
-          emitFn({ kind: 'perigee-bin', lo: b.lo, hi: b.hi });
-        }
-        syncActive();
-      });
-      col.addEventListener('pointerenter', () => {
-        readHost.textContent = `${b.lo}-${b.hi} km · ${int(b.count)} 个`;
-      });
-
       barsHost.append(col);
     }
 
@@ -121,20 +131,35 @@ export function createPerigeeInstrument(): Instrument {
       t.append(el('span', 'pg-tick-label mono', String(km)));
       axisHost.append(t);
     }
-    readHost.textContent = '悬停看某一档的数量，点选只看这一档';
+    showReadout();
   }
-  /** 同上：面板的点击与正文里的行是两个入口，只高亮一个。 */
-  function syncActive(p?: InstrumentPayload) {
-    const shown = activeLo ?? p?.bin?.lo ?? null;
-    for (const node of barsHost.children) {
-      const b = node as HTMLElement;
-      if (b.dataset.empty === 'true') continue;
-      b.dataset.active = String(shown !== null && Number(b.dataset.lo) === shown);
+  function showReadout() {
+    const lo = hoveredLo ?? activeLo;
+    const bin = lo === null ? undefined : bins.get(lo);
+    const text = bin ? `${lo}–${bin.hi} km · ${int(bin.count)} 个${lo === activeLo ? ' · 已选中' : ''}`
+      : '点选柱子或峰值查看该档，再点取消';
+    if (readHost.textContent !== text) readHost.textContent = text;
+  }
+  function preview(lo: number | null) {
+    hoveredLo = lo;
+    showReadout();
+  }
+  function choose(lo: number | null) {
+    if (lo === null) emitFn({ kind: 'reset' });
+    else {
+      const bin = bins.get(lo);
+      if (bin) emitFn({ kind: 'perigee-bin', lo, hi: bin.hi });
     }
-    readHost.textContent =
-      shown === null
-        ? '悬停看某一档的数量，点选只看这一档'
-        : `已锁定 ${shown} 公里档，再点一次取消`;
+  }
+  // 正文、直方图与筛选条都能修改区间，以场景回传的状态为准。
+  function syncActive(lo: number | null) {
+    if (lo === activeLo) return;
+    activeLo = lo;
+    hoveredLo = null;
+    for (const [key, buttons] of selectors) {
+      for (const button of buttons) button.setAttribute('aria-pressed', String(key === lo));
+    }
+    showReadout();
   }
 
   return {
@@ -147,56 +172,41 @@ export function createPerigeeInstrument(): Instrument {
       root.setAttribute('aria-label', '近地点直方图：每 50 公里一档');
 
       titleHost = el('p', 'instrument-title');
+      peakHost = el('div', 'pg-peaks');
       barsHost = el('div', 'pg-bars');
       axisHost = el('div', 'pg-axis');
       readHost = el('p', 'instrument-read mono');
       readHost.setAttribute('aria-live', 'polite');
 
-      root.append(titleHost, barsHost, axisHost, readHost);
+      root.append(titleHost, peakHost, barsHost, axisHost, readHost);
       host.append(root);
 
       // 键盘只在有碎片、因而可点选的档位之间移动，跳过空档。
-      const loList = () =>
-        [...barsHost.children]
-          .filter((n) => (n as HTMLElement).dataset.empty !== 'true')
-          .map((n) => Number((n as HTMLElement).dataset.lo));
-      const pick = (lo: number | null) => {
-        activeLo = lo;
-        if (lo === null) emit({ kind: 'reset' });
-        else {
-          const node = [...barsHost.children].find(
-            (n) => Number((n as HTMLElement).dataset.lo) === lo
-          ) as HTMLElement | undefined;
-          if (node) {
-            emit({ kind: 'perigee-bin', lo: Number(node.dataset.lo), hi: Number(node.dataset.hi) });
-          }
-        }
-        syncActive();
-      };
-
+      const loList = () => [...bins.keys()];
       root.tabIndex = 0;
       attachKeys(root, {
         step: (dir, big) => {
           const list = loList();
           if (!list.length) return;
-          const cur = activeLo === null ? -1 : list.indexOf(activeLo);
-          pick(list[Math.max(0, Math.min(list.length - 1, cur + dir * (big ? 4 : 1)))]);
+          const base = hoveredLo ?? activeLo;
+          const cur = base === null ? -1 : list.indexOf(base);
+          choose(list[Math.max(0, Math.min(list.length - 1, cur + dir * (big ? 4 : 1)))]);
         },
-        home: () => pick(loList()[0] ?? null),
-        end: () => pick(loList()[loList().length - 1] ?? null),
-        reset: () => pick(null),
+        home: () => choose(loList()[0] ?? null),
+        end: () => choose(loList()[loList().length - 1] ?? null),
+        reset: () => choose(null),
       });
     },
     update(p) {
       paint(p);
-      syncActive(p);
+      syncActive(p.bin?.lo ?? null);
     },
     setVisible(v) {
       root.hidden = !v;
     },
     resetUserState() {
-      activeLo = null;
-      syncActive();
+      preview(null);
+      syncActive(null);
     },
     get engaged() {
       return false;

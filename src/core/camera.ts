@@ -21,6 +21,7 @@ export interface CameraPose {
    * 这是相机取景，不动地球本身的位置，因此不会影响任何数据。
    */
   screenShift?: number;
+  cover?: boolean;
 }
 
 /** 交互式相机：滚动驱动 + 手动拖拽，两者可随时接管。 */
@@ -28,6 +29,8 @@ export interface CameraRig {
   camera: THREE.PerspectiveCamera;
   /** 由滚动叙事写入：目标机位 */
   setPose(pose: CameraPose): void;
+  focusObject(position: THREE.Vector3, orbit?: { planeNormal: THREE.Vector3; apoapsisRadius: number } | null, faceOn?: boolean): void;
+  pauseSpin(paused: boolean): void;
   /** 写入自动旋转量（弧度/秒），0 = 停止 */
   setSpin(radPerSec: number): void;
   /** 每帧调用 */
@@ -84,10 +87,13 @@ export function createCameraRig(
 
   // 目标机位与当前机位分离：滚动只改目标值，渲染用当前值追赶。
   // 这样章节切换是平滑的，不会因为滚动速度突变而跳动。
-  const target: Required<CameraPose> = { azimuth: 0.6, elevation: 0.32, distance: 4.2, screenShift: 0 };
-  const current: Required<CameraPose> = { azimuth: 0.6, elevation: 0.32, distance: 4.2, screenShift: 0 };
+  const target: Required<CameraPose> = { azimuth: -1.88, elevation: 0.38, distance: 4.78, screenShift: 0.32, cover: true };
+  const current: Required<CameraPose> = { azimuth: -1.88, elevation: 0.38, distance: 4.78, screenShift: 0.32, cover: true };
   /** 由底部净空推出的抬升量，单独缓动，保证收起面板时球是滑回去的 */
   let lift = 0;
+  let paused = false;
+  let initial = true;
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   let spin = 0;
   let spinAccum = 0;
@@ -138,41 +144,52 @@ export function createCameraRig(
   let settleTimer = 0;
 
   const minDistance = SCENE_EARTH_RADIUS * 1.22;
-  const maxDistance = SCENE_EARTH_RADIUS * 120;
+  // 最远样本在约 58 个地球半径之外，小屏俯视整条轨道还要留出取景距离。
+  const maxDistance = SCENE_EARTH_RADIUS * 900;
+  let focusRadius = 1;
 
+  const pointers = new Map<number, { x: number; y: number }>();
+  function pinchDistance() {
+    const [a, b] = [...pointers.values()];
+    return Math.max(1, Math.hypot(a.x-b.x, a.y-b.y));
+  }
   const onPointerDown = (e: PointerEvent) => {
-    dragging = true;
-    userActive = true;
+    if (e.button !== 0 || pointers.size >= 2) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    dragging = userActive = true;
     lastX = e.clientX;
     lastY = e.clientY;
-    dragDistance = 0;
+    dragDistance = pointers.size === 1 ? 0 : 10;
     canvas.setPointerCapture(e.pointerId);
     canvas.classList.add('is-grabbing');
   };
-
   const onPointerMove = (e: PointerEvent) => {
-    if (!dragging) return;
-    const dx = e.clientX - lastX;
-    const dy = e.clientY - lastY;
+    const pointer = pointers.get(e.pointerId);
+    if (!pointer) return;
+    const pinch = pointers.size === 2 ? pinchDistance() : 0;
+    pointer.x = e.clientX;
+    pointer.y = e.clientY;
+    settleTimer = 0;
+    if (pinch) {
+      userTarget.zoom = THREE.MathUtils.clamp(userTarget.zoom * pinch / pinchDistance(), .28, 6);
+      return;
+    }
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
     lastX = e.clientX;
     lastY = e.clientY;
-    // 累加位移，供上层区分「拖拽」与「点击」
     dragDistance += Math.abs(dx) + Math.abs(dy);
     userTarget.azimuth -= dx * 0.005;
-    userTarget.elevation = Math.max(
-      -1.45,
-      Math.min(1.45, userTarget.elevation + dy * 0.004)
-    );
-    settleTimer = 0;
+    userTarget.elevation = THREE.MathUtils.clamp(userTarget.elevation + dy * .004, -3, 3);
   };
-
   const endDrag = (e: PointerEvent) => {
-    dragging = false;
-    try {
-      canvas.releasePointerCapture(e.pointerId);
-    } catch {
-      // 指针可能已被系统释放
+    if (!pointers.delete(e.pointerId)) return;
+    const [remaining] = pointers.values();
+    if (remaining) {
+      lastX = remaining.x;
+      lastY = remaining.y;
+      return;
     }
+    dragging = false;
     canvas.classList.remove('is-grabbing');
   };
 
@@ -202,6 +219,7 @@ export function createCameraRig(
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('lostpointercapture', endDrag);
   canvas.addEventListener('wheel', onWheel, { passive: false });
   canvas.addEventListener('dblclick', () => {
     // 双击归位：回到滚动叙事给定的机位
@@ -270,22 +288,20 @@ export function createCameraRig(
     settleTimer = 0;
   });
 
-  const tmp = new THREE.Vector3();
-  const fwd = new THREE.Vector3();
-  const right = new THREE.Vector3();
-  const upScreen = new THREE.Vector3();
-  const focus = new THREE.Vector3();
+  const origin = new THREE.Vector3();
+  let viewDistance = 4.78;
 
   function update(dt: number) {
     // 自动旋转：让静止的点云与地表参考系的关系可见。
     // 但读者按住拖动时暂停：点云与地球一起转是同一套刚体，
     // 手上正在对位，画面自己还在漂会让人觉得「拖不住」。
     // 松手后按 3 倍时间常数缓慢恢复，不出现速度突变。
-    spinRate += ((dragging ? 0 : spin) - spinRate) * (1 - Math.exp(-dt * (dragging ? 18 : 1.6)));
+    if (paused) spinRate = 0;
+    else spinRate += ((dragging ? 0 : spin) - spinRate) * (1 - Math.exp(-dt * (dragging ? 18 : 1.6)));
     spinAccum += spinRate * dt;
 
     // 用户增量向目标缓动
-    const k = 1 - Math.exp(-dt * 7);
+    const k = reduced.matches ? 1 : 1 - Math.exp(-dt * 9);
     userOffset.azimuth += (userTarget.azimuth - userOffset.azimuth) * k;
     userOffset.elevation += (userTarget.elevation - userOffset.elevation) * k;
     userOffset.zoom += (userTarget.zoom - userOffset.zoom) * k;
@@ -312,56 +328,81 @@ export function createCameraRig(
     }
 
     // 当前机位追赶目标机位。时间常数让镜头有质量感，不会瞬移。
-    const follow = 1 - Math.exp(-dt * 2.4);
-    current.azimuth += (target.azimuth - current.azimuth) * follow;
+    const follow = reduced.matches || initial ? 1 : 1 - Math.exp(-dt * 4);
+    initial = false;
+    // 沿最短方向转到新目标。小屏给文字、工具和球各自留出空间。
+    const delta = target.azimuth - current.azimuth;
+    current.azimuth += Math.atan2(Math.sin(delta), Math.cos(delta)) * follow;
     current.elevation += (target.elevation - current.elevation) * follow;
-    current.distance += (target.distance - current.distance) * follow;
-    current.screenShift += (target.screenShift - current.screenShift) * follow;
-    lift += (liftFromInset() - lift) * follow;
-
+    const w = window.innerWidth, h = window.innerHeight;
+    const narrow = w <= 760;
+    let shift = target.screenShift, vertical = liftFromInset();
+    let distance = target.distance;
+    if (target.cover || freeMode) {
+      const selected = freeMode && document.body.classList.contains('has-selection');
+      const folded = freeMode && document.body.classList.contains('filters-folded');
+      const shortSideView = selected && !narrow && h <= 620;
+      // 给筛选面板和对象卡留出空间，正视轨道时圆周也在可见区域内。
+      const edge = THREE.MathUtils.clamp(w * .036, 24, 80);
+      const available = w < 1250 ? w - 440 : w - 2*(Math.max(340, Math.min(.24*w,384)) + edge + 16);
+      const diameter = narrow
+        ? Math.min(w*.78, h*(selected ? .355 : freeMode && !folded ? .305 : .39))
+        : Math.min(w*.49, h*.695, selected ? available : w, shortSideView ? Math.max(100, h - 112) : h);
+      const fit = Math.hypot(1, h / (Math.tan(camera.fov * Math.PI / 360) * diameter));
+      distance = Math.max(distance, fit * (selected ? focusRadius : 1));
+      if (narrow) {
+        shift = 0;
+        vertical = freeMode ? (selected ? .39 : folded ? .12 : .45) : .36;
+      } else if (freeMode) {
+        shift = selected ? (w < 1250 ? -355/w : 0) : folded ? 0 : Math.max(.19, 300/w);
+        if (shortSideView) vertical = -64/h;
+      }
+    } else if (narrow) {
+      vertical = .38;
+      distance *= Math.max(1, h / w * .81);
+    }
+    viewDistance += (distance - viewDistance) * follow;
+    current.screenShift += (shift - current.screenShift) * follow;
+    lift += (vertical - lift) * follow;
     const az = current.azimuth + userOffset.azimuth + spinAccum;
-    const el = Math.max(-1.5, Math.min(1.5, current.elevation + userOffset.elevation));
-    const dist = Math.max(
-      minDistance,
-      Math.min(maxDistance, current.distance * userOffset.zoom)
-    );
-
-    // 根据视口宽高比决定「半宽」对应的世界尺度，使 screenShift 在横竖屏下
-    // 都推出同样比例的画面偏移。
-    const halfH = Math.tan((camera.fov * Math.PI) / 360) * dist;
-    const halfW = halfH * camera.aspect;
-
-    const cosEl = Math.cos(el);
-    tmp.set(Math.cos(az) * cosEl, Math.sin(el), Math.sin(az) * cosEl);
-    camera.position.copy(tmp.multiplyScalar(dist));
-
-    // 视线目标从原点沿相机右方与上方反向平移：目标是屏幕上的一点，
-    // 目标左移，地球在画面里就右移。screenShift > 0 即把地球推向右侧，
-    // 为左栏文字让出净空。半宽换算保证「右移 30%」与窗口尺寸无关。
-    //
-    // 纵向同理：目标下移，地球在画面里就上移，抬升量由底部面板的净空
-    // 反推（见 liftFromInset）。位移必须走相机自身的 up 轴而不是世界 Y 轴：
-    // 仰角接近正上方俯视时两者几乎垂直，用世界 Y 抬升会退化成缩放。
-    camera.up.set(0, 1, 0);
-    fwd.copy(camera.position).negate().normalize();
-    right.crossVectors(fwd, camera.up).normalize();
-    upScreen.crossVectors(right, fwd).normalize();
-    focus
-      .copy(right)
-      .multiplyScalar(-current.screenShift * halfW)
-      .addScaledVector(upScreen, -lift * halfH);
-
-    camera.lookAt(focus);
+    const el = THREE.MathUtils.clamp(current.elevation + userOffset.elevation, -1.565, 1.565);
+    const dist = THREE.MathUtils.clamp(viewDistance * userOffset.zoom, minDistance, maxDistance);
+    const horizontal = Math.cos(el) * dist;
+    camera.position.set(Math.cos(az) * horizontal, Math.sin(el) * dist, Math.sin(az) * horizontal);
+    camera.lookAt(origin);
+    // 偏轴投影保留圆形轮廓。拾取和标签与 GPU 共用这份投影矩阵。
+    camera.setViewOffset(w, h, -w * current.screenShift / 2, h * lift / 2, w, h);
+    camera.updateMatrixWorld();
   }
 
   return {
     camera,
     setPose(pose: CameraPose) {
+      target.cover = pose.cover ?? false;
       target.azimuth = pose.azimuth;
       target.elevation = pose.elevation;
       target.distance = pose.distance;
       target.screenShift = pose.screenShift ?? 0;
     },
+    focusObject(pos, orbit, faceOn = false) {
+      // 从径向朝轨道法线倾斜，避免轨道投影退化成穿过地心的直线。
+      // 正视轨道时按远地点取景，窄屏和桌面共用上面的视口适配逻辑。
+      const direction = pos.clone().normalize();
+      if (orbit) {
+        if (faceOn) direction.copy(orbit.planeNormal);
+        else direction.addScaledVector(orbit.planeNormal, .68).normalize();
+      }
+      focusRadius = faceOn && orbit ? orbit.apoapsisRadius : pos.length();
+      userActive = false;
+      spinAccum = spinRate = 0;
+      userTarget.azimuth = userOffset.azimuth = 0;
+      userTarget.elevation = userOffset.elevation = 0;
+      userTarget.zoom = userOffset.zoom = 1;
+      target.azimuth = Math.atan2(direction.z, direction.x);
+      target.elevation = Math.atan2(direction.y, Math.hypot(direction.x, direction.z));
+      target.distance = Math.max(4.5, focusRadius * 3.65);
+    },
+    pauseSpin(v) { paused = v; },
     setSpin(v: number) {
       spin = v;
     },
@@ -415,7 +456,12 @@ export function createCameraRig(
       // 复位是一次明确的「回到全景」操作，允许瞬时归位：
       // 自转累积的角度与旋转偏移一起清掉，否则转了一分钟后「复位」
       // 只会回到当前自转相位，看起来像没生效。
-      spin = 0;
+      focusRadius = 1;
+      if (freeMode) {
+        target.azimuth = -1.88;
+        target.elevation = .38;
+        target.distance = 4.78;
+      }
       spinRate = 0;
       spinAccum = 0;
       userActive = false;

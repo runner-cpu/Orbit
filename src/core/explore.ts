@@ -18,7 +18,7 @@
  *   不必退出一个模式再进另一个。
  *
  * 为什么所有筛选都落回 PointLayer 的 uniform：
- *   点云在 GPU 上，筛选只改常量，不重传三万个顶点。面板每动一次，
+ *   点云在 GPU 上，筛选只改常量，不重传全量顶点。面板每动一次，
  *   主循环把状态翻译成 uniform，画面在同一帧响应。
  */
 
@@ -120,9 +120,15 @@ export interface Explore {
   panelRect(): { left: number; top: number; right: number; bottom: number } | null;
   /** 键盘 C：在探索里开关分屏对照 */
   toggleCompare(): void;
+  readonly view: Readonly<Pick<ExploreFilters, 'wipe' | 'compare' | 'catalogVisible'>>;
+  resetFilters(): void;
+  setFolded(folded: boolean): void;
+  syncSpin(on: boolean): void;
 }
 
 const HORIZON_MAX = 200;
+// 与点云着色器未设上界时采用的有限哨兵值一致。
+export const OPEN_HEIGHT = 1e9;
 
 export function createExplore(opts: ExploreOptions): Explore {
   const { categoryRows, orbitRows, groupRows, bands, debrisBands, inclBands } = opts;
@@ -188,7 +194,7 @@ export function createExplore(opts: ExploreOptions): Explore {
     },
     {
       key: 'payload',
-      label: '工作中的载荷',
+      label: '正常运行的载荷',
       title: '只显示仍在正常工作的载荷（编目层）',
       apply: () => {
         filters.catalogVisible = true;
@@ -207,12 +213,12 @@ export function createExplore(opts: ExploreOptions): Explore {
     {
       key: 'high-debris',
       label: '高空碎片',
-      title: '只看近地点 750 公里以上的碎片：大气几乎清不掉的那一层',
+      title: '仅显示近地点不低于 750 公里的事件碎片',
       apply: () => {
         filters.catalogVisible = false;
         filters.debrisVisible = true;
         filters.groups = new Set(groupRows.map((g) => g.id));
-        filters.debrisBand = { lo: 750, hi: 1300 };
+        filters.debrisBand = { lo: 750, hi: OPEN_HEIGHT };
         filters.incl = null;
         filters.horizonYears = 0;
         filters.compare = false;
@@ -224,7 +230,7 @@ export function createExplore(opts: ExploreOptions): Explore {
     {
       key: 'decayed',
       label: '两百年后',
-      title: '把时间推进到第 200 年，看哪些碎片还留在轨上',
+      title: '查看第 200 年的分层衰减示意',
       apply: () => {
         filters.catalogVisible = false;
         filters.debrisVisible = true;
@@ -259,10 +265,25 @@ export function createExplore(opts: ExploreOptions): Explore {
   const tabDebris = tabBtn('碎片', 'debris');
   tabs.append(tabCatalog, tabDebris);
 
+  const catalogSwitch = checkRow('显示编目对象', '切换编目层');
+  const debrisSwitch = checkRow('显示事件碎片', '切换事件碎片层');
+  catalogSwitch.input.addEventListener('change', () => {
+    filters.catalogVisible = catalogSwitch.input.checked;
+    if (!filters.catalogVisible) filters.compare = false;
+    syncInputs();
+    commit();
+  });
+  debrisSwitch.input.addEventListener('change', () => {
+    filters.debrisVisible = debrisSwitch.input.checked;
+    commit();
+  });
   const panelCatalog = el('div', 'explore-tabpanel');
   panelCatalog.dataset.tab = 'catalog';
   const panelDebris = el('div', 'explore-tabpanel');
   panelDebris.dataset.tab = 'debris';
+
+  panelCatalog.append(catalogSwitch.label);
+  panelDebris.append(debrisSwitch.label);
 
   // ---------- 编目：类别 ----------
   const catSec = section('对象类别');
@@ -270,6 +291,7 @@ export function createExplore(opts: ExploreOptions): Explore {
   const catButtons = new Map<number, HTMLButtonElement>();
   for (const row of categoryRows) {
     const b = chip(row.label, row.count.toLocaleString(), row.color);
+    b.disabled = row.count === 0;
     b.title = `${row.label}：${row.count.toLocaleString()} 个可定位对象`;
     b.addEventListener('click', () => {
       toggle(filters.categories, row.cat);
@@ -348,6 +370,7 @@ export function createExplore(opts: ExploreOptions): Explore {
   const groupButtons = new Map<number, HTMLButtonElement>();
   for (const row of groupRows) {
     const b = chip(row.label, row.count.toLocaleString(), row.color);
+    b.disabled = row.count === 0;
     b.title = `${row.label}：${row.count.toLocaleString()} 个碎片`;
     b.addEventListener('click', () => {
       toggle(filters.groups, row.id);
@@ -357,13 +380,14 @@ export function createExplore(opts: ExploreOptions): Explore {
     groupButtons.set(row.id, b);
     groupHost.append(b);
   }
-  const groupHint = el('p', 'explore-hint', '三次事件各一个群，可任意组合。');
+  const groupHint = el('p', 'explore-hint', '两次事件、三个群，可任意组合。');
   groupSec.append(groupHost, groupHint);
 
   // ---------- 碎片：近地点 ----------
   const debrisBandSec = section('近地点高度');
   const debrisBandSelect = selectEl();
   debrisBandSelect.append(new Option('全部高度', ''));
+  debrisBandSelect.append(new Option('750 km 及以上', `750:${OPEN_HEIGHT}`));
   for (const b of debrisBands) {
     debrisBandSelect.append(new Option(b.label, `${b.lo}:${b.hi}`));
   }
@@ -402,7 +426,7 @@ export function createExplore(opts: ExploreOptions): Explore {
   });
   const timeScale = el('div', 'explore-scale mono');
   timeScale.append(el('span', '', '现在'), el('span', '', `${HORIZON_MAX} 年后`));
-  const timeHint = el('p', 'explore-hint', '按实测衰减外推：低轨几年清空，800 公里以上几乎不动。');
+  const timeHint = el('p', 'explore-hint', '所有群借用风云一号 C 的曲线示意。无法拟合的层保持不变，点数仅代表可定位样本。');
   timeSec.append(timeHead, timeInput, timeScale, timeHint);
 
   panelDebris.append(groupSec, debrisBandSec, inclSec, timeSec);
@@ -434,15 +458,12 @@ export function createExplore(opts: ExploreOptions): Explore {
   const wipeInput = rangeEl(8, 92, Math.round(filters.wipe * 100));
   wipeInput.addEventListener('input', () => {
     filters.wipe = Number(wipeInput.value) / 100;
-    filters.compare = true;
-    compareCheck.input.checked = true;
-    paintCompare();
-    commit();
+    positionSplit();
   });
   const compareHint = el(
     'p',
     'explore-hint',
-    '左右是同一机位、同一批对象，唯一差别是参照年。开启时碎片层暂时隐藏。'
+    '比较当前快照中的发射年份，无法还原历史位置。分屏期间隐藏事件碎片，可直接拖动中缝。'
   );
   compareSec.append(
     compareCheck.label,
@@ -479,6 +500,19 @@ export function createExplore(opts: ExploreOptions): Explore {
   const splitLeft = el('div', 'explore-split-label is-left mono');
   const splitRight = el('div', 'explore-split-label is-right mono');
   split.append(splitLine, splitLeft, splitRight);
+  for (const [input, label] of [
+    [bandSelect, '编目近地点高度'], [debrisBandSelect, '事件碎片近地点高度'], [inclSelect, '碎片倾角'],
+    [yearMinInput, '发射年份下限'], [yearMaxInput, '发射年份上限'], [timeInput, '碎片衰减年数'],
+    [compareYearInput, '对照参照年'], [wipeInput, '分屏中缝位置'],
+  ] as const) input.setAttribute('aria-label', label);
+  splitLine.title = '拖动调整分屏位置';
+  splitLine.addEventListener('pointerdown', e => splitLine.setPointerCapture(e.pointerId));
+  splitLine.addEventListener('pointermove', e => {
+    if (!splitLine.hasPointerCapture(e.pointerId)) return;
+    wipeInput.value = String(Math.round(100 * e.clientX / innerWidth));
+    filters.wipe = Number(wipeInput.value) / 100;
+    positionSplit();
+  });
   document.body.append(split);
 
   // ---------- 行为 ----------
@@ -565,13 +599,15 @@ export function createExplore(opts: ExploreOptions): Explore {
     tabDebris.dataset.active = String(key === 'debris');
     tabCatalog.setAttribute('aria-selected', String(key === 'catalog'));
     tabDebris.setAttribute('aria-selected', String(key === 'debris'));
+    tabCatalog.tabIndex = key === 'catalog' ? 0 : -1;
+    tabDebris.tabIndex = key === 'debris' ? 0 : -1;
     panelCatalog.hidden = key !== 'catalog';
     panelDebris.hidden = key !== 'debris';
   }
 
   function paintCategories(): void {
     for (const [cat, b] of catButtons) {
-      const on = filters.categories.has(cat);
+      const on = !b.disabled && filters.categories.has(cat);
       b.dataset.active = String(on);
       b.setAttribute('aria-pressed', String(on));
     }
@@ -587,7 +623,7 @@ export function createExplore(opts: ExploreOptions): Explore {
 
   function paintGroups(): void {
     for (const [id, b] of groupButtons) {
-      const on = filters.groups.has(id);
+      const on = !b.disabled && filters.groups.has(id);
       b.dataset.active = String(on);
       b.setAttribute('aria-pressed', String(on));
     }
@@ -612,14 +648,19 @@ export function createExplore(opts: ExploreOptions): Explore {
     compareYearInput.disabled = !filters.compare;
     wipeInput.disabled = !filters.compare;
     if (!filters.compare) return;
-    const pct = filters.wipe * 100;
-    splitLine.style.left = `${pct}%`;
+    positionSplit();
     const left = opts.compareLeftCount(filters.compareYear, filters);
     const now = opts.counts(filters).catalog;
     splitLeft.textContent = `≤ ${filters.compareYear} 年发射 · ${left.toLocaleString()} 个`;
-    splitRight.textContent = `现在 · ${now.toLocaleString()} 个`;
-    splitLeft.style.left = `calc(${pct}% - 10px)`;
-    splitRight.style.left = `calc(${pct}% + 10px)`;
+    splitRight.textContent = `筛选结果 · ${now.toLocaleString()} 个`;
+  }
+
+  function positionSplit() {
+    const pct = Math.round(filters.wipe * 100);
+    wipeLabel.textContent = `中缝 ${pct}%`;
+    splitLine.style.left = `${pct}%`;
+    // 标题跟随中缝，抵达边缘或碰到筛选面板时停止移动。
+    split.style.setProperty('--wipe', `${pct}%`);
   }
 
   function syncCompareDisabled(): void {
@@ -640,7 +681,13 @@ export function createExplore(opts: ExploreOptions): Explore {
   function paintPresets(): void {
     // 预设是否高亮只做弱提示：按下后各控件会显示真实状态，预设不是独立模式。
     for (const [key, b] of presetButtons) {
-      b.dataset.active = String(
+      const allGroups = filters.groups.size === groupRows.length && !filters.incl;
+      const debrisOnly = !filters.catalogVisible && filters.debrisVisible && allGroups;
+      const match = key === 'payload' ? filters.catalogVisible && !filters.debrisVisible &&
+          filters.categories.size === 1 && filters.categories.has(0) && filters.orbits.size === orbitRows.length &&
+          !filters.band && !filters.yearMin && !filters.yearMax && !filters.compare :
+        key === 'high-debris' ? debrisOnly && filters.debrisBand?.lo === 750 && filters.debrisBand.hi === OPEN_HEIGHT && !filters.horizonYears :
+        key === 'decayed' ? debrisOnly && !filters.debrisBand && filters.horizonYears === HORIZON_MAX :
         key === 'all' &&
           filters.catalogVisible &&
           filters.debrisVisible &&
@@ -653,8 +700,9 @@ export function createExplore(opts: ExploreOptions): Explore {
           !filters.debrisBand &&
           !filters.incl &&
           filters.horizonYears === 0 &&
-          !filters.compare
-      );
+          !filters.compare;
+      b.dataset.active = String(match);
+      b.setAttribute('aria-pressed', String(match));
     }
   }
 
@@ -670,6 +718,9 @@ export function createExplore(opts: ExploreOptions): Explore {
   }
 
   function commit(): void {
+    if (filters.compare) filters.catalogVisible = true;
+    catalogSwitch.input.checked = filters.catalogVisible;
+    debrisSwitch.input.disabled = filters.compare;
     opts.apply(filters);
     paintCounts();
     paintPresets();
@@ -678,6 +729,8 @@ export function createExplore(opts: ExploreOptions): Explore {
 
   /** 预设改动后把控件值同步到内存状态，避免界面与画面不一致。 */
   function syncInputs(): void {
+    catalogSwitch.input.checked = filters.catalogVisible;
+    debrisSwitch.input.checked = filters.debrisVisible;
     bandSelect.value = filters.band ? `${filters.band.lo}:${filters.band.hi}` : '';
     debrisBandSelect.value = filters.debrisBand
       ? `${filters.debrisBand.lo}:${filters.debrisBand.hi}`
@@ -714,6 +767,7 @@ export function createExplore(opts: ExploreOptions): Explore {
 
   function setFolded(v: boolean): void {
     root.dataset.folded = String(v);
+    document.body.classList.toggle('filters-folded', v);
     foldBtn.textContent = v ? '筛选' : '收起';
     foldBtn.setAttribute('aria-expanded', String(!v));
     opts.onResize?.();
@@ -729,6 +783,14 @@ export function createExplore(opts: ExploreOptions): Explore {
   clearBtn.addEventListener('click', () => resetFilters());
 
   let active = false;
+  tabTo('catalog');
+  tabs.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const b = panelCatalog.hidden ? tabCatalog : tabDebris;
+    b.click();
+    b.focus();
+  });
 
   /** 分屏层是否可见：面板关闭或关掉对照时一起收起。 */
   function syncSplitVisibility(): void {
@@ -736,6 +798,10 @@ export function createExplore(opts: ExploreOptions): Explore {
   }
 
   return {
+    get view() { return filters; },
+    resetFilters,
+    setFolded,
+    syncSpin(on) { spinInput.checked = on; },
     get active() {
       return active;
     },

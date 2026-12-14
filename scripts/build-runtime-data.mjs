@@ -7,23 +7,18 @@
  *   需要携带 2.4 MB 的 TLE 文本；而这些目标在第一章的时间轴上并不移动，
  *   因此把位置在构建期解算好，写成二进制点云，运行期直接上传 GPU。
  *
- *   第三、四章的碎片必须随时间轴拖动实时解算，因此保留 TLE 由 SGP4 运行期计算。
- *   碎片只有 2,676 个，TLE 体积可接受。
- *
- * 与 SATCAT 的连接：
- *   每个对象附带 SATCAT 的运行状态与对象类型。第一章的核心论点是
- *   「编目里大部分东西已经不能工作了」，这需要按状态筛选与计数，
- *   而 GP 根数本身不含该信息。
+ *   事件文件同时收录母体和碎片。仅保留 SATCAT 类型、名称和在轨状态
+ *   都符合事件定义的碎片。两层点云按相同顺序另存速度表，供对象卡拟合轨道。
  *
  * 用法：node scripts/build-runtime-data.mjs
  * 产出：public/data/catalog.bin        在轨编目点云（构建期解算，运行期不解算）
  *       public/data/catalog-meta.json
- *       public/data/debris.bin         三个碎片群的点云（含倾角、近地点与寿命估算）
+ *       public/data/debris.bin         三个碎片群的点云（含倾角和近、远地点）
+ *       public/data/velocity.bin       主点云和事件层的同历元惯性速度
  *       public/data/debris.tle         碎片轨道根数原文（留档与复算用）
  *       public/data/debris-meta.json
  */
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,30 +30,30 @@ const RAW = path.join(ROOT, 'data', 'raw');
 const OUT = path.join(ROOT, 'public', 'data');
 
 // 数据历元：作品时间轴的锚点。所有快照位置都在此刻解算。
-// 2026-10-13 是本次数据获取日，选它作为历元可使解算精度最高。
+// 2026-10-13 是本次数据获取日，每组根数的原始历元和精度仍有差别。
 const EPOCH = new Date('2026-10-13T00:00:00Z');
 
 const DEBRIS_FILES = [
-  { file: 'fengyun-1c-debris.tle', key: 'fengyun1c', label: '风云一号C碎片', event: '2007-01-11' },
-  { file: 'cosmos-2251-debris.tle', key: 'cosmos2251', label: '宇宙2251碎片', event: '2009-02-10' },
-  { file: 'iridium-33-debris.tle', key: 'iridium33', label: '铱星33碎片', event: '2009-02-10' },
+  { file: 'fengyun-1c-debris.tle', key: 'fengyun1c', prefix: 'FENGYUN 1C DEB', label: '风云一号C碎片', event: '2007-01-11' },
+  { file: 'cosmos-2251-debris.tle', key: 'cosmos2251', prefix: 'COSMOS 2251 DEB', label: '宇宙2251碎片', event: '2009-02-10' },
+  { file: 'iridium-33-debris.tle', key: 'iridium33', prefix: 'IRIDIUM 33 DEB', label: '铱星33碎片', event: '2009-02-10' },
 ];
 
 /**
- * 对象类别编码。第一章按此区分「还在工作的」与「已经不工作的」。
+ * 对象类别编码。载荷按是否明确标记为正常运行分组。
  * 取值顺序即渲染时的分组顺序。
  */
 const CATEGORY = {
   WORKING_PAYLOAD: 0, // 有效载荷，运行状态为正常
-  DEAD_PAYLOAD: 1, // 有效载荷，已失效 / 备用 / 待机 / 已废弃 / 无状态记录
+  OTHER_PAYLOAD: 1, // 有效载荷，状态非 + 或未记录
   ROCKET_BODY: 2, // 火箭残骸
   DEBRIS: 3, // 碎片
   UNKNOWN: 4, // 未分类
 };
 
 const CATEGORY_LABEL = {
-  0: '工作中的载荷',
-  1: '已失效的载荷',
+  0: '正常运行的载荷',
+  1: '其他载荷',
   2: '火箭残骸',
   3: '碎片',
   4: '未分类',
@@ -107,10 +102,6 @@ function splitCsvLine(line) {
 /** 读取 SATCAT，返回 NORAD 编号 → 状态信息的表。 */
 async function loadSatcat() {
   const file = path.join(RAW, 'satcat.csv');
-  if (!existsSync(file)) {
-    console.warn('未找到 data/raw/satcat.csv，跳过分状态着色（先运行 scripts/fetch-satcat.mjs）');
-    return new Map();
-  }
   const lines = (await readFile(file, 'utf8')).split(/\r?\n/).filter((l) => l.length > 0);
   const header = splitCsvLine(lines[0]);
   const idx = Object.fromEntries(header.map((h, i) => [h, i]));
@@ -120,7 +111,9 @@ async function loadSatcat() {
     const c = splitCsvLine(lines[i]);
     const id = (c[idx.NORAD_CAT_ID] ?? '').trim();
     if (!id) continue;
-    map.set(id, {
+    map.set(Number(id), {
+      name: c[idx.OBJECT_NAME].trim(),
+      decay: c[idx.DECAY_DATE].trim(),
       type: (c[idx.OBJECT_TYPE] ?? '').trim(),
       status: (c[idx.OPS_STATUS_CODE] ?? '').trim(),
       owner: (c[idx.OWNER] ?? '').trim(),
@@ -134,7 +127,7 @@ function categoryOf(satcat) {
   if (!satcat) return CATEGORY.UNKNOWN;
   switch (satcat.type) {
     case 'PAY':
-      return satcat.status === '+' ? CATEGORY.WORKING_PAYLOAD : CATEGORY.DEAD_PAYLOAD;
+      return satcat.status === '+' ? CATEGORY.WORKING_PAYLOAD : CATEGORY.OTHER_PAYLOAD;
     case 'R/B':
       return CATEGORY.ROCKET_BODY;
     case 'DEB':
@@ -187,6 +180,11 @@ function orbitClass(perigee, apogee) {
 
 const ORBIT_CLASS_LABEL = ['LEO', 'GEO', 'HEO', 'MEO', 'OTHER'];
 
+function median(sorted) {
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 async function main() {
   await mkdir(OUT, { recursive: true });
   const satcat = await loadSatcat();
@@ -230,6 +228,15 @@ async function main() {
   let failed = 0;
   let satcatMatched = 0;
   const yearHist = {};
+  // 顺序与 catalog.bin + debris.bin 相同。仅将惯性速度旋转到快照的轴向，
+  // 不扣除地球自转速度。与位置配对后可重建该时刻的二体密切轨道。
+  const velocities = [];
+  function saveVelocity(pv) {
+    if (!pv?.velocity) return velocities.push(NaN, NaN, NaN);
+    const { x, y, z } = pv.velocity;
+    velocities.push(x * cosG + y * sinG, -x * sinG + y * cosG, z);
+  }
+
   const classHist = {};
   const catHist = {};
 
@@ -240,6 +247,7 @@ async function main() {
 
     const rec = satellite.twoline2satrec(line1, line2);
     const pv = satellite.propagate(rec, EPOCH);
+    saveVelocity(pv);
     if (pv?.position && Number.isFinite(pv.position.x)) {
       // 绕 Z 轴旋转 -GMST：把惯性系坐标转到随地球自转的地固系
       const { x, y, z } = pv.position;
@@ -261,13 +269,13 @@ async function main() {
     classHist[ORBIT_CLASS_LABEL[cls]] = (classHist[ORBIT_CLASS_LABEL[cls]] || 0) + 1;
     buf[o + 5] = el.perigee;
 
-    const norad = line2.slice(2, 7).trim();
+    const norad = Number(line2.slice(2, 7));
     const sc = satcat.get(norad);
     if (sc) satcatMatched += 1;
     const cat = categoryOf(sc);
     buf[o + 6] = cat;
     catHist[CATEGORY_LABEL[cat]] = (catHist[CATEGORY_LABEL[cat]] || 0) + 1;
-    buf[o + 7] = Number.parseInt(norad, 10);
+    buf[o + 7] = norad;
   }
 
   await writeFile(path.join(OUT, 'catalog.bin'), Buffer.from(buf.buffer));
@@ -329,9 +337,13 @@ async function main() {
     const objs = parseTle(await readFile(path.join(RAW, d.file), 'utf8'));
     const recs = [];
     for (const o of objs) {
+      const row = satcat.get(Number(o.line2.slice(2, 7)));
+      if (!row) throw new Error(`SATCAT 中未找到 ${o.line2.slice(2, 7)}，无法核实碎片身份`);
+      if (row.type !== 'DEB' || row.decay || !row.name.startsWith(d.prefix)) continue;
       debrisLines.push(o.line1, o.line2);
       recs.push(o);
     }
+    if (!recs.length) throw new Error(`${d.label} 没有匹配的在轨碎片`);
     perGroupRecords.push(recs);
 
     const perigees = recs.map((o) => elements(o.line2).perigee);
@@ -348,11 +360,11 @@ async function main() {
       color: d.key === 'fengyun1c' ? '#ff7a45' : d.key === 'cosmos2251' ? '#4fc3f7' : '#ffd54f',
       count: recs.length,
       perigeeMinKm: +perigees[0].toFixed(1),
-      perigeeMedianKm: +perigees[Math.floor(perigees.length / 2)].toFixed(1),
+      perigeeMedianKm: +median(perigees).toFixed(1),
       perigeeMaxKm: +perigees[perigees.length - 1].toFixed(1),
       above800km: perigees.filter((x) => x >= 800).length,
       inclMinDeg: +incls[0].toFixed(1),
-      inclMedianDeg: +incls[Math.floor(incls.length / 2)].toFixed(1),
+      inclMedianDeg: +median(incls).toFixed(1),
       inclMaxDeg: +incls[incls.length - 1].toFixed(1),
     });
   }
@@ -367,6 +379,7 @@ async function main() {
         const oi = k * debrisStride;
         const rec = satellite.twoline2satrec(o.line1, o.line2);
         const pv = satellite.propagate(rec, EPOCH);
+        saveVelocity(pv);
         if (pv?.position && Number.isFinite(pv.position.x)) {
           const { x, y, z } = pv.position;
           debrisBuf[oi] = x * cosG + y * sinG;
@@ -386,6 +399,7 @@ async function main() {
     }
   }
 
+  await writeFile(path.join(OUT, 'velocity.bin'), Buffer.from(new Float32Array(velocities).buffer));
   await writeFile(path.join(OUT, 'debris.bin'), Buffer.from(debrisBuf.buffer));
   await writeFile(path.join(OUT, 'debris.tle'), debrisLines.join('\n') + '\n', 'utf8');
   await writeFile(

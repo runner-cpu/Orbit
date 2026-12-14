@@ -29,8 +29,8 @@ export const PALETTE = {
   accent: 0x4fc3f7,
   /** 数据类别色 */
   category: [
-    0x7ad4f5, // 工作中的载荷：冷青，数量最多，构成画面底色
-    0xf0a94c, // 已停止工作的载荷：琥珀
+    0x7ad4f5, // 正常运行的载荷：冷青，数量最多，构成画面底色
+    0xf0a94c, // 其他载荷：琥珀
     0xc98a9e, // 火箭残骸：灰玫瑰
     0xff6b35, // 碎片：警示橙，全片的核心对象
     0x5a6b78, // 未分类：中性灰
@@ -91,11 +91,11 @@ export interface PointLayerOptions {
   /** 亮度上限夹取，防止高密度区叠加后过曝 */
   maxSizePx?: number;
   /**
-   * 逐点归一化寿命（0-1）。第五章用它把「按高度层的清除速度」落到具体点上：
+   * 逐点归一化寿命（0–1.5）。第五章用它把「按高度层的清除速度」落到具体点上：
    * 拖动时间滑块时，低层的点先消失，高层的几乎不动。
    *
    * 语义：这个数就是「该点在多少年后消失」除以时间轴的跨度（200 年）。
-   * 1 表示在这 200 年里不会消失（观测期内该高度层没有可测的清除）。
+   * 大于 1 的样本在 200 年内都保留。无法拟合的高度层以 1.5 表示。
    *
    * 为什么点用确定性哈希取样而不是 Math.random：画面必须在同一时刻永远一致。
    * 哈希保证「哪一个点先消失」在每次渲染、每次刷新后都相同，
@@ -179,9 +179,10 @@ export class PointLayer {
       uniforms: {
         uBaseSizePx: { value: opts.baseSizePx ?? 2.0 },
         uReferenceDistance: { value: opts.referenceDistance ?? SCENE_EARTH_RADIUS * 5 },
-        uMinSizePx: { value: 1.0 },
+        uMinSizePx: { value: 1.35 },
         uMaxSizePx: { value: opts.maxSizePx ?? 7.0 },
         uOpacity: { value: opts.opacity ?? 0.95 },
+        uContext: { value: 1 },
         uPixelRatio: { value: Math.min(2, window.devicePixelRatio || 1) },
         // 0 = 全部同一颜色，1 = 按类别查表。中间值用于过渡。
         uCategoryMix: { value: 0 },
@@ -300,9 +301,9 @@ export class PointLayer {
           // 除年份外的其余筛选：残影判断要用到它，因此单独拆出来
           bool otherOk =
             aMetric >= uMetricRange.x &&
-            aMetric <= uMetricRange.y &&
+            aMetric < uMetricRange.y &&
             aMetric2 >= uMetric2Range.x &&
-            aMetric2 <= uMetric2Range.y &&
+            aMetric2 < uMetric2Range.y &&
             aGroup >= uGroupRange.x &&
             aGroup <= uGroupRange.y &&
             aLifetime > uHorizon &&
@@ -310,10 +311,6 @@ export class PointLayer {
             categoryMaskOk &&
             orbitMaskOk;
           bool visible = yearOk && otherOk;
-
-          // 残影只对「仅被年份挡住」的点生效。如果同时被高度、分组或寿命筛掉，
-          // 说明当前这一步根本不该看到它，留下的淡色点会变成噪音。
-          vGhost = (uGhost > 0.5 && !yearOk && otherOk) ? 1.0 : 0.0;
 
           // 残影只对「仅被年份挡住」的点生效。如果同时被高度、分组或寿命筛掉，
           // 说明当前这一步根本不该看到它，留下的淡色点会变成噪音。
@@ -343,6 +340,7 @@ export class PointLayer {
         varying float vGhost;
 
         uniform float uOpacity;
+        uniform float uContext;
         uniform float uGhostOpacity;
 
         void main() {
@@ -356,7 +354,8 @@ export class PointLayer {
           // 残影走自己的不透明度，不受类别强调影响：它表达的是「尚未发生」，
           // 与「是否被选中」不是同一件事，两者相乘会让它彻底看不见。
           if (vGhost > 0.5) a = uGhostOpacity * core;
-          gl_FragColor = vec4(vColor, a);
+          gl_FragColor = vec4(vColor, a * uContext);
+          #include <colorspace_fragment>
         }
       `,
       transparent: true,
@@ -367,6 +366,28 @@ export class PointLayer {
     this.points = new THREE.Points(this.geometry, this.material);
     // 点云分布范围远大于地球，关闭视锥剔除避免整层被误剔
     this.points.frustumCulled = false;
+  }
+
+  /** 与 vertexShader 的硬筛选保持一致。年份含两端，高度和倾角为左闭右开区间。 */
+  accepts(index: number): boolean {
+    const attrs = this.geometry.attributes;
+    const u = this.material.uniforms;
+    const year = attrs.aYear.getX(index);
+    const metric = attrs.aMetric.getX(index);
+    const angle = attrs.aMetric2.getX(index);
+    const group = attrs.aGroup.getX(index);
+    const inMask = (mask: number, value: number) => mask < 0 || (value >= 0 && (mask & (1 << value)) !== 0);
+    return year >= this.yearMin && year <= this.yearMax &&
+      metric >= u.uMetricRange.value.x && metric < u.uMetricRange.value.y &&
+      angle >= u.uMetric2Range.value.x && angle < u.uMetric2Range.value.y &&
+      group >= u.uGroupRange.value.x && group <= u.uGroupRange.value.y &&
+      attrs.aLifetime.getX(index) > this.horizon &&
+      inMask(this.groupMask, group) && inMask(this.categoryMask, attrs.aCategory.getX(index)) &&
+      inMask(this.orbitMask, attrs.aOrbit.getX(index));
+  }
+
+  set pixelRatio(value: number) {
+    this.material.uniforms.uPixelRatio.value = value;
   }
 
   get size(): number {
@@ -470,7 +491,7 @@ export class PointLayer {
   }
 
   /**
-   * 只显示 metric 落在 [lo, hi] 内的点。
+   * 只显示 metric 落在 [lo, hi) 内的点。
    * 第三章按近地点分层、第四章按倾角分层用它。
    * 传 null 取消筛选。
    */
@@ -591,6 +612,11 @@ export class PointLayer {
 
   set pointSizeScale(v: number) {
     this.material.uniforms.uBaseSizePx.value = v;
+  }
+
+  /** 叠加轨道线时降低背景点亮度，独立于章节本身的不透明度。 */
+  setInspecting(active: boolean): void {
+    this.material.uniforms.uContext.value = active ? .32 : 1;
   }
 
   setOpacity(v: number): void {

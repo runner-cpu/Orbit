@@ -1,4 +1,6 @@
+import { atmosphere, earthMaterial } from './earthMaterial';
 import * as THREE from 'three';
+import { resourceUrl } from './resources';
 
 /** 场景尺度：地球半径归一为 1，所有距离按此换算。 */
 export const SCENE_EARTH_RADIUS = 1;
@@ -32,13 +34,7 @@ interface CoastlinePayload {
   lines: number[][][];
 }
 
-/**
- * 地球本体与地理参考层。
- *
- * 不使用贴图：作品全程离线运行，贴图会显著增加体积并引入第三方素材授权问题。
- * 改为「深色球体 + 海岸线 + 经纬网格 + 赤道环」的线框表达，这既贴合数据仪器的
- * 观感，也避免引入任何需要署名授权的图像资源。
- */
+/** 球体、地图与地理参考层共用与点云一致的坐标与比例。 */
 export interface Globe {
   group: THREE.Group;
   /** 随地球一起自转的层（海岸线、经纬网格、赤道环） */
@@ -49,6 +45,7 @@ export interface Globe {
   loadCoastlines(url: string): Promise<number>;
   /** 交互式地层显隐 */
   setReferenceLayersVisible(v: boolean): void;
+  setLayer(key: 'relief' | 'clouds' | 'grid', show: boolean): void;
 }
 
 export function createGlobe(scene: THREE.Scene): Globe {
@@ -56,14 +53,8 @@ export function createGlobe(scene: THREE.Scene): Globe {
   const spins = new THREE.Group();
   const statics = new THREE.Group();
 
-  // ---------- 地球本体 ----------
-  // 极深的冷蓝，几乎吸光，让点云成为唯一的高亮信息层。
-  // 球体本身不发光：若加了自发光，点云与球体会连成一片，
-  // 「点在地球之外」这个关键的空间关系就读不出来了。
-  const body = new THREE.Mesh(
-    new THREE.SphereGeometry(SCENE_EARTH_RADIUS, 96, 64),
-    new THREE.MeshStandardMaterial({ color: 0x050d15, roughness: 0.96, metalness: 0.0 })
-  );
+  const surface = earthMaterial();
+  const body = new THREE.Mesh(new THREE.SphereGeometry(1, 192, 128), surface);
   spins.add(body);
 
   // ---------- 经纬网格 ----------
@@ -104,7 +95,7 @@ export function createGlobe(scene: THREE.Scene): Globe {
     graticuleGeo,
     // 网格只作方位参照，压到刚好可见：贴近地表观察时，过亮的网格会和点云
     // 混成一片噪点，反而看不清点本身。
-    new THREE.LineBasicMaterial({ color: GRID_COLOR, transparent: true, opacity: 0.3 })
+    new THREE.LineBasicMaterial({ color: GRID_COLOR, transparent: true, opacity: 0.21, depthWrite: false })
   );
   spins.add(graticule);
 
@@ -125,42 +116,12 @@ export function createGlobe(scene: THREE.Scene): Globe {
   coastGroup.name = 'coastlines';
   spins.add(coastGroup);
 
-  // ---------- 大气辉光 ----------
-  // 背面渲染的半透明壳。成本远低于后处理，且不需要额外的渲染通道。
-  const atmosphere = new THREE.Mesh(
-    new THREE.SphereGeometry(SCENE_EARTH_RADIUS * 1.045, 64, 48),
-    new THREE.MeshBasicMaterial({
-      color: 0x3d8fc4,
-      transparent: true,
-      opacity: 0.085,
-      side: THREE.BackSide,
-      depthWrite: false,
-    })
-  );
-
-  // 边缘辉光：把地球轮廓从深空背景里衬出来，避免球体边缘糊成一团黑。
-  const limb = new THREE.Mesh(
-    new THREE.SphereGeometry(SCENE_EARTH_RADIUS * 1.002, 96, 64),
-    new THREE.MeshBasicMaterial({
-      color: 0x2b6f9c,
-      transparent: true,
-      opacity: 0.16,
-      side: THREE.BackSide,
-      depthWrite: false,
-    })
-  );
-  statics.add(atmosphere, limb);
-
-  // 光照：一盏方向光当太阳，一盏弱环境光保证夜面仍可读出海岸线。
-  const sun = new THREE.DirectionalLight(0xdceaf5, 1.5);
-  sun.position.set(6, 2.4, 4);
-  const ambient = new THREE.AmbientLight(0x24425c, 1.1);
-
+  statics.add(atmosphere());
   group.add(spins, statics);
-  scene.add(group, sun, ambient);
+  scene.add(group);
 
   async function loadCoastlines(url: string): Promise<number> {
-    const res = await fetch(url);
+    const res = await fetch(resourceUrl(url));
     if (!res.ok) throw new Error(`海岸线数据加载失败：HTTP ${res.status}`);
     const text = await res.text();
     const payload = JSON.parse(text) as CoastlinePayload;
@@ -178,19 +139,27 @@ export function createGlobe(scene: THREE.Scene): Globe {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     const mat = new THREE.LineBasicMaterial({
-      color: 0x6fb0d4,
+      color: 0x85c9ed,
+      depthWrite: false,
       transparent: true,
-      opacity: 0.5,
+      opacity: 0.26,
     });
     coastGroup.add(new THREE.LineSegments(geo, mat));
-    return text.length;
+    return new TextEncoder().encode(text).byteLength;
   }
 
-  function setReferenceLayersVisible(v: boolean): void {
-    graticule.visible = v;
-    equator.visible = v;
-    coastGroup.visible = v;
+  let reference = true;
+  let grid = false;
+  function setReferenceLayersVisible(v: boolean) {
+    reference = v;
+    graticule.visible = equator.visible = coastGroup.visible = grid || (!surface.uniforms.relief.value && v);
   }
-
-  return { group, spins, static: statics, loadCoastlines, setReferenceLayersVisible };
+  function setLayer(key: 'relief' | 'clouds' | 'grid', show: boolean) {
+    if (key === 'grid') grid = show;
+    else surface.uniforms[key].value = show;
+    setReferenceLayersVisible(reference);
+  }
+  document.addEventListener('orbit:map-error', () => setReferenceLayersVisible(reference));
+  setReferenceLayersVisible(true);
+  return { group, spins, static: statics, loadCoastlines, setReferenceLayersVisible, setLayer };
 }

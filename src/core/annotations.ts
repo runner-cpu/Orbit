@@ -134,6 +134,16 @@ export function createAnnotationLayer(host: HTMLElement): AnnotationLayer {
   let items: Item[] = [];
   /** 需要避让的屏幕矩形（仪器面板与上下 HUD）。空数组表示不避让。 */
   let avoid: AvoidRect[] = [];
+  const occupied: AvoidRect[] = [];
+  const sizes = new ResizeObserver(entries => {
+    for (const entry of entries) {
+      const item = items.find(x => x.el === entry.target);
+      const box = entry.borderBoxSize?.[0];
+      if (!item || !box?.inlineSize) continue;
+      item.width = Math.ceil(box.inlineSize);
+      item.height = Math.ceil(box.blockSize);
+    }
+  });
 
   const camPos = new THREE.Vector3();
   const probe = new THREE.Vector3();
@@ -153,6 +163,7 @@ export function createAnnotationLayer(host: HTMLElement): AnnotationLayer {
 
   return {
     setSpecs(specs) {
+      sizes.disconnect();
       host.replaceChildren();
       items = specs.map((spec) => {
         const el = document.createElement('div');
@@ -177,6 +188,7 @@ export function createAnnotationLayer(host: HTMLElement): AnnotationLayer {
         el.append(dot, body);
 
         host.append(el);
+        sizes.observe(el);
         return {
           el,
           titleEl,
@@ -184,8 +196,8 @@ export function createAnnotationLayer(host: HTMLElement): AnnotationLayer {
           spec,
           lastTitle: '',
           lastValue: '',
-          width: el.offsetWidth,
-          height: el.offsetHeight,
+          width: 0,
+          height: 0,
           side: spec.side,
           samples: spec.kind === 'orbit' ? orbitSamples(spec.inclDeg) : undefined,
         };
@@ -197,6 +209,8 @@ export function createAnnotationLayer(host: HTMLElement): AnnotationLayer {
       camera.getWorldPosition(camPos);
       const w = window.innerWidth;
       const h = window.innerHeight;
+      occupied.length = 0;
+      occupied.push(...avoid);
 
       for (const item of items) {
         const spec = item.spec;
@@ -301,34 +315,29 @@ export function createAnnotationLayer(host: HTMLElement): AnnotationLayer {
         }
         item.el.dataset.side = item.side === 1 ? 'right' : 'left';
 
-        // 避开屏幕上的固定条带：右下角的仪器面板、页眉、页脚。
-        // 它们固定在视口上，标签是跟着球投影走的，两者在「撞击面」这类
-        // 镜头压低、球心偏下的场景里必然相遇：一个挂在下半球的标签
-        // 会正好落在面板背后，读者只能看到半个字。
-        //
-        // 做法是只沿纵向挪：横向一挪，标签就离开了它指的那个点。
-        // 每块禁区先试往上让开，上方放不下再试往下；挪完可能又撞上
-        // 另一块（页眉与面板同时压过来），所以循环到不再相交为止，
-        // 循环次数以禁区数量为上限，避免两块禁区要求反向移动时来回弹。
-        for (let pass = 0; pass < avoid.length; pass += 1) {
-          let moved = false;
-          for (const rect of avoid) {
-            const left = item.side === 1 ? ax + gap : ax - gap - item.width;
-            const right = item.side === 1 ? ax + gap + item.width : ax - gap;
-            const top = ay - half;
-            const bottom = ay + half;
-            const hits =
-              right > rect.left && left < rect.right && bottom > rect.top && top < rect.bottom;
-            if (!hits) continue;
-            const above = rect.top - 6 - half;
-            const below = rect.bottom + 6 + half;
-            if (above >= margin + half) ay = above;
-            else if (below <= h - margin - half) ay = below;
-            else continue;
-            moved = true;
+        // 离锚点最近的可行位置只可能在原位或某个禁区的边缘。
+        // 同时检查正文、仪表、HUD 与先前放好的标注，避免相向避让时来回跳。
+        const left = item.side === 1 ? ax + gap : ax - gap - item.width;
+        const right = left + item.width;
+        const free = (cy: number) => cy - half >= margin && cy + half <= h - margin &&
+          !occupied.some(r => right > r.left && left < r.right &&
+            cy + half > r.top - 5 && cy - half < r.bottom + 5);
+        if (!free(ay)) {
+          let best = Infinity;
+          for (const r of occupied) {
+            if (right <= r.left || left >= r.right) continue;
+            for (const cy of [r.top - 6 - half, r.bottom + 6 + half]) {
+              if (Math.abs(cy - y) < Math.abs(best - y) && free(cy)) best = cy;
+            }
           }
-          if (!moved) break;
+          ay = best;
         }
+        // 挪得太远会指错高度，宁可暂时隐藏，图表仍保留相同读数。
+        if ((!fitsRight && !fitsLeft) || Math.abs(ay - y) > 80) {
+          item.el.dataset.visible = 'false';
+          continue;
+        }
+        occupied.push({ left, right, top: ay - half, bottom: ay + half });
 
         item.el.style.transform =
           item.side === 1

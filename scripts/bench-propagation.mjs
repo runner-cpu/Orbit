@@ -2,7 +2,7 @@
 /**
  * 解算性能基准：验证「全量编目 + 碎片群」在浏览器里的可行刷新策略。
  *
- * 背景：第一章要同时呈现约 1.6 万个在轨目标，第三、四章要叠加 2,676 个碎片，
+ * 背景：第一章要同时呈现约 1.6 万个在轨目标，第三、四章要叠加事件碎片，
  * 合计约 1.86 万个对象。若每帧都全量解算，单帧耗时超出 60fps 预算，
  * 因此需要确定一个「解算频率低于渲染频率」的架构。
  *
@@ -22,8 +22,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RAW = path.resolve(HERE, '..', 'data', 'raw');
 
 /** 读 TLE 文件，返回 [line1, line2] 数组。 */
-function loadTle(file) {
-  const text = readFileSync(path.join(RAW, file), 'utf8');
+function loadTle(file, dir = RAW) {
+  const text = readFileSync(path.join(dir, file), 'utf8');
   const lines = text.split(/\r?\n/).filter((s) => s.trim());
   const out = [];
   for (let i = 0; i < lines.length; i += 1) {
@@ -51,11 +51,7 @@ function bench(label, fn, runs = 5) {
 
 function main() {
   const catalog = loadTle('catalog.tle');
-  const debris = [
-    ...loadTle('fengyun-1c-debris.tle'),
-    ...loadTle('cosmos-2251-debris.tle'),
-    ...loadTle('iridium-33-debris.tle'),
-  ];
+  const debris = loadTle('debris.tle', path.resolve(HERE, '..', 'public', 'data'));
   const all = [...catalog, ...debris];
 
   console.log('=== 数据集 ===');
@@ -128,10 +124,10 @@ function main() {
   console.log('\n=== 分层解算策略（推荐架构）===');
   const catRecs = satrecs.slice(0, catalog.length);
   const debRecs = satrecs.slice(catalog.length);
-  const catMs = bench('仅编目层（15,934）解算一次', () => {
+  const catMs = bench(`仅编目层（${catRecs.length}）解算一次`, () => {
     for (const r of catRecs) satellite.propagate(r, when);
   });
-  const debMs = bench('仅碎片层（2,676）解算一次', () => {
+  const debMs = bench(`仅碎片层（${debRecs.length}）解算一次`, () => {
     for (const r of debRecs) satellite.propagate(r, when);
   });
 

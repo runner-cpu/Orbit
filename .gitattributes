@@ -9,6 +9,7 @@
 *.bin binary
 *.woff2 binary
 *.png binary
+*.webp binary
 
 # 这些是随仓库分发的数据成品，检出时必须原样
 *.tle text eol=lf

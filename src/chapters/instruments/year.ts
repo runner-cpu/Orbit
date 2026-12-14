@@ -141,9 +141,10 @@ export function createYearInstrument(): Instrument {
     // 两条曲线之间的距离就是两个口径的差距，换轴会把这件事抹掉。
     cumLocated.clear();
     let run = 0;
-    for (const r of p.figures.launchCumulative) {
-      run += r.count;
-      cumLocated.set(r.year, run);
+    const increments = new Map(p.figures.launchCumulative.map(r => [r.year, r.count]));
+    for (let year=y0; year<=y1; year++) {
+      run += increments.get(year) ?? 0;
+      cumLocated.set(year, run);
     }
 
     curveAll.setAttribute(
@@ -153,7 +154,7 @@ export function createYearInstrument(): Instrument {
     curveLocated.setAttribute(
       'd',
       pathFor(
-        p.figures.launchCumulative.map((r) => ({ x: yearToX(r.year), y: cumToY(r.cumulative) }))
+        Array.from(cumLocated, ([year, n]) => ({ x: yearToX(year), y: cumToY(n) }))
       )
     );
 
@@ -172,8 +173,8 @@ export function createYearInstrument(): Instrument {
     const located = cumLocated.get(year) ?? 0;
     const event = EVENTS.find((e) => e.year === year);
     readHost.textContent = event
-      ? `${year} 年 · ${event.label} · 编目在轨 ${int(all)} 个 · 画面内 ${int(located)} 个`
-      : `${year} 年末 · 编目在轨 ${int(all)} 个 · 画面内 ${int(located)} 个`;
+      ? `${year} 年 · ${event.label} · 编目回溯 ${int(all)} 个 · 主点云 ${int(located)} 个`
+      : `${year} 年${year === y1 ? '快照' : '末'} · 编目回溯 ${int(all)} 个 · 主点云 ${int(located)} 个`;
     // 游标正好停在事件年时，把标记点亮：读者能确认「我现在看的正是那一年」。
     for (const m of eventMarks) {
       m.g.setAttribute('data-active', String(m.year === year));
@@ -411,8 +412,8 @@ export function createYearInstrument(): Instrument {
       // 图例：两条曲线各是什么。没有它，读者会以为下面那条是上面那条的一部分。
       const legend = el('div', 'year-legend');
       legend.append(
-        el('span', 'year-legend-item is-all', '编目在轨（含已再入与无根数）'),
-        el('span', 'year-legend-item is-located', '画面内（有公开根数）'),
+        el('span', 'year-legend-item is-all', '按编目回溯在轨数'),
+        el('span', 'year-legend-item is-located', '主点云按发射年累积'),
         el('span', 'year-legend-item is-event', '虚线：两次解体事件，可点')
       );
 

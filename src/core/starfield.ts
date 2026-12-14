@@ -4,7 +4,7 @@
  * 作用只有一个：给纯黑的背景一个可读的深度参照。没有星，球体像是贴在一块
  * 黑布上；有了星，镜头推近时远景会以不同速度掠过，读者能感到自己在移动。
  *
- * 实现上刻意做得很轻：1400 个点、单个 BufferGeometry、一次 draw call，
+ * 星点共用单个 BufferGeometry，一次绘制完成，
  * 不参与拾取，也不随地球自转（星是无穷远的参照，跟着球转反而穿帮）。
  */
 
@@ -16,7 +16,7 @@ export interface Starfield {
 }
 
 export function createStarfield(scene: THREE.Scene): Starfield {
-  const COUNT = 1400;
+  const COUNT = 8600;
   const positions = new Float32Array(COUNT * 3);
   const colors = new Float32Array(COUNT * 3);
   const sizes = new Float32Array(COUNT);
@@ -39,20 +39,20 @@ export function createStarfield(scene: THREE.Scene): Starfield {
     // 球壳上均匀取点：z 均匀、方位角均匀，避免两极堆积。
     const z = rand() * 2 - 1;
     const a = rand() * Math.PI * 2;
-    const r = 26 + rand() * 40;
+    const r = 200 + rand() * 100;
     const s = Math.sqrt(Math.max(0, 1 - z * z));
     positions[i * 3] = Math.cos(a) * s * r;
     positions[i * 3 + 1] = z * r;
     positions[i * 3 + 2] = Math.sin(a) * s * r;
 
     const c = palette[Math.floor(rand() * palette.length)];
-    const dim = 0.45 + rand() * 0.55;
+    const dim = 0.17 + rand() * 0.53;
     colors[i * 3] = c.r * dim;
     colors[i * 3 + 1] = c.g * dim;
     colors[i * 3 + 2] = c.b * dim;
 
     // 少数亮星大一点，其余保持 1 像素级，避免喧宾夺主。
-    sizes[i] = rand() > 0.94 ? 2.2 : 1.1;
+    sizes[i] = rand() > 0.962 ? 2.4 : 1.25;
   }
 
   const geo = new THREE.BufferGeometry();
